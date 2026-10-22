@@ -1,21 +1,22 @@
 // Cable ports on every board, network, CCG grid and pair node: drag from one to a port of another kind to cable them (board–network
 // ties them; a grid takes its pairs from what it is cabled to); click a cable to select it (Delete cuts it) or right-click it.
 import { useFrame, useThree, type ThreeEvent } from "@react-three/fiber";
-import { useMemo, useRef, useState } from "react";
-import { BufferGeometry, Float32BufferAttribute, type Mesh, Plane, Quaternion, Vector3 } from "three";
-import { patchGrid } from "../../../gridActions";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { BufferGeometry, Float32BufferAttribute, type Group, type Mesh, Plane, Quaternion, Vector3 } from "three";
+import { patchGrid, setNetworkInput } from "../../../gridActions";
 import { feedTest } from "../../../feedActions";
 import { setActiveTest } from "../../../statsActions";
 import { tie } from "../../../stackActions";
 import { selected3 } from "../../../core/select";
 import type { Picked3 } from "../../../core/store";
 import { useStore } from "../../useStore";
-import { pointer } from "../pointer";
+import { onStopMoves, pointer } from "../pointer";
 import { claimMenu } from "../SpaceMenu";
 import { ports } from "./portAt";
 
 const HIT_PX = 30;
 const UP = new Vector3(0, 1, 0);
+const GRAB = 0.012;   // the cable's grab radius per unit of camera distance
 
 /** Ports, the cable being dragged, and the ties' cables. */
 export function TiePorts() {
@@ -26,6 +27,7 @@ export function TiePorts() {
   const { camera, size } = useThree();
   const [drag, setDrag] = useState<{ from: string; plane: Plane } | null>(null);
   const end = useRef(new Vector3());
+  useEffect(() => onStopMoves(() => setDrag(null)), []);
   const line = useMemo(() => new BufferGeometry().setAttribute("position", new Float32BufferAttribute(new Float32Array(6), 3)), []);
 
   const screen = (v: Vector3) => {
@@ -70,6 +72,8 @@ export function TiePorts() {
       if (style) return void (grid && patchGrid(grid.slice(5), { style: style.slice(6) }));
       // dragged from a grid to a board, the grid feeds the test; the other way, the board feeds the grid
       if (grid && drag.from === grid && other(grid).startsWith("board:")) return feedTest(grid.slice(5), other(grid).slice(6));
+      // dragged from a grid to a network copy, the network shows the grid's pairs
+      if (grid && drag.from === grid && other(grid).startsWith("net:") && other(grid) !== "net:main") return setNetworkInput(other(grid).slice(4), grid.slice(5));
       if (grid) return patchGrid(grid.slice(5), { source: other(grid) });
       if (ends.some((id) => id.startsWith("node:"))) return;
       const [board, net] = kind === "board" ? [drag.from, target.id] : [target.id, drag.from];
@@ -107,6 +111,9 @@ export function TiePorts() {
       {s.stats.active && ids.includes("panel:stats") && ids.includes(`board:${s.stats.active}`) && (
         <Cable key="edit" a="panel:stats" b={`board:${s.stats.active}`} picked={false} onMenu={() => claimMenu({ kind: "panel", id: "stats" })} />
       )}
+      {s.networks.filter((n) => n.input && ids.includes(`grid:${n.input}`)).map((n) => (
+        <Cable key={`in${n.id}`} a={`grid:${n.input}`} b={`net:${n.id}`} {...pickable(`in|${n.id}`)} onMenu={() => claimMenu({ kind: "network", id: n.id })} />
+      ))}
       {s.grids.filter((g) => g.style && ids.includes(`style:${g.style}`)).map((g) => (
         <Cable key={`sty${g.id}`} a={`grid:${g.id}`} b={`style:${g.style}`} {...pickable(`sty|${g.id}`)} onMenu={() => claimMenu({ kind: "grid", id: g.id })} />
       ))}
@@ -119,36 +126,59 @@ export function TiePorts() {
 
 /** A port: drag from it to a port of another kind. */
 function Port({ id, lit, ...handlers }: { id: string; lit: boolean } & Record<string, unknown>) {
-  const mesh = useRef<Mesh>(null);
+  const group = useRef<Group>(null);
+  const grab = useRef<Mesh>(null);
+  const camera = useThree((t) => t.camera);
   useFrame(() => {
     const at = ports.get(id);
-    if (mesh.current && at) mesh.current.position.copy(at);
+    if (!group.current || !at) return;
+    group.current.position.copy(at);
+    // an unseen ball as wide on screen at any distance: the dot is grabbed from a little way off
+    grab.current!.scale.setScalar(Math.max(0.3, camera.position.distanceTo(at) * GRAB * 1.5));
   });
   return (
-    <mesh ref={mesh} {...handlers}>
-      <sphereGeometry args={[0.18, 16, 12]} />
-      <meshBasicMaterial color={lit ? "#ff1dce" : "#3a6df0"} />
-    </mesh>
+    <group ref={group} {...handlers}>
+      <mesh>
+        <sphereGeometry args={[0.18, 16, 12]} />
+        <meshBasicMaterial color={lit ? "#ff1dce" : "#3a6df0"} />
+      </mesh>
+      <mesh ref={grab}>
+        <sphereGeometry args={[1, 8, 6]} />
+        <meshBasicMaterial visible={false} />
+      </mesh>
+    </group>
   );
 }
 
 /** A cable: a thin tube between two ports, kept between them each frame. */
 /** A cable; *pick* makes it selectable like any object, by a click on it (with Shift or ⌘ joining the selection). */
 function Cable({ a: from, b: to, picked, pick, onMenu }: { a: string; b: string; picked: boolean; pick?: Picked3; onMenu(): void }) {
-  const mesh = useRef<Mesh>(null);
+  const group = useRef<Group>(null);
+  const tube = useRef<Mesh>(null);
+  const sleeve = useRef<Mesh>(null);
+  const camera = useThree((t) => t.camera);
   useFrame(() => {
     const [a, b] = [ports.get(from), ports.get(to)];
-    const m = mesh.current;
-    if (!m || !a || !b) return;
+    const g = group.current;
+    if (!g || !a || !b) return;
     const d = b.clone().sub(a);
-    m.position.copy(a).addScaledVector(d, 0.5);
-    m.quaternion.copy(new Quaternion().setFromUnitVectors(UP, d.clone().normalize()));
-    m.scale.set(1, d.length(), 1);
+    g.position.copy(a).addScaledVector(d, 0.5);
+    g.quaternion.copy(new Quaternion().setFromUnitVectors(UP, d.clone().normalize()));
+    tube.current!.scale.set(1, d.length(), 1);
+    // an unseen sleeve as wide on screen at any distance, so a thin cable is still easy to grab
+    const r = Math.max(0.15, camera.position.distanceTo(g.position) * GRAB);
+    sleeve.current!.scale.set(r, d.length(), r);
   });
   return (
-    <mesh ref={mesh} onContextMenu={onMenu} userData={pick ? { pick } : {}}>
-      <cylinderGeometry args={[picked ? 0.12 : 0.07, picked ? 0.12 : 0.07, 1, 8]} />
-      <meshBasicMaterial color="#ff1dce" transparent opacity={picked ? 1 : 0.75} />
-    </mesh>
+    <group ref={group} onContextMenu={onMenu} userData={pick ? { pick } : {}}>
+      <mesh ref={tube}>
+        <cylinderGeometry args={[picked ? 0.12 : 0.07, picked ? 0.12 : 0.07, 1, 8]} />
+        <meshBasicMaterial color="#ff1dce" transparent opacity={picked ? 1 : 0.75} />
+      </mesh>
+      <mesh ref={sleeve}>
+        <cylinderGeometry args={[1, 1, 1, 6]} />
+        <meshBasicMaterial visible={false} />
+      </mesh>
+    </group>
   );
 }
