@@ -48,11 +48,30 @@ test("a tray shares its set's source; removing a grid takes its wires", async ()
     const { gridPairs } = await import("/src/stackActions.ts");
     return gridPairs(window.neuromapStore.get().grids.find((x) => x.id === id)).slice(0, 5);
   }, g);
-  await app.call("gridActions.ts", "moveToTray", g, keys, null);
+  await app.call("gridActions.ts", "sendToTray", g, keys, null, false);
   const tray = await app.state((s) => s.grids.at(-1).id);
   assert.ok((await wires()).includes(`board:${t1}>grid:${tray}:pairs`));
   await app.call("gridActions.ts", "removeGrid", tray);
   assert.ok(!(await wires()).some((w) => w.includes(`grid:${tray}`)));
+});
+
+test("copied pairs stay in their tray and sit once in the other", async () => {
+  const pairs = (id) => app.page.evaluate(async (id) => {
+    const { gridPairs } = await import("/src/stackActions.ts");
+    return gridPairs(window.neuromapStore.get().grids.find((x) => x.id === id));
+  }, id);
+  const all = await pairs(g);
+  await app.call("gridActions.ts", "sendToTray", g, all.slice(0, 3), null, true);
+  const tray = await app.state((s) => s.grids.at(-1).id);
+  await app.call("gridActions.ts", "sendToTray", g, all.slice(0, 5), tray, true);
+  assert.deepEqual((await pairs(tray)).sort(), all.slice(0, 5).sort(), "a pair sits once in a tray");
+  assert.deepEqual((await pairs(g)).sort(), [...all].sort(), "a copy leaves the first tray whole");
+  await app.call("gridActions.ts", "sendToTray", g, all.slice(0, 2), tray, false);
+  assert.deepEqual((await pairs(g)).sort(), all.slice(2).sort(), "a move takes them out");
+  await app.call("gridActions.ts", "removeGrid", g);
+  const heir = await app.state((s) => s.grids.at(-1).id);
+  assert.deepEqual((await pairs(heir)).sort(), [...all].sort(), "the next tray inherits what the first held");
+  g = heir;
 });
 
 test("replacing a test hands its cables to the other test", async () => {
@@ -65,6 +84,26 @@ test("replacing a test hands its cables to the other test", async () => {
   assert.ok(w.some((x) => x.startsWith(`board:${t2}>net:`) && x.endsWith(":tie")), "and the tie moved");
   assert.ok(!w.some((x) => x.includes(`board:${t1}`)), "the old test keeps none");
   await app.call("wireActions.ts", "replace", `board:${t2}`, `board:${t1}`);
+  await app.call("stackActions.ts", "untie", t1);
+});
+
+test("replacing a test with a new one hands it the old one's cables and place", async () => {
+  const pose = await app.page.evaluate((id) => window.neuromapStore.get().stats.boards.find((b) => b.id === id)?.pose, t1);
+  await app.page.evaluate(async (id) => {
+    const { replaceTest, newTest } = await import("/src/statsActions.ts");
+    await replaceTest(id, (x) => newTest(x));
+  }, t1);
+  const t2 = await app.state((s) => s.stats.active);
+  const w = await wires();
+  assert.ok(w.includes(`board:${t2}>grid:${g}:pairs`), "the grid now draws from the new test");
+  assert.ok(!w.some((x) => x.includes(`board:${t1}`)), "the old test keeps none");
+  assert.ok(!(await app.state((s) => s.stats.tests.map((t) => t.id))).includes(t1), "and closes");
+  await app.call("statsActions.ts", "setRows", t2, SEGMENTS.map((seg, i) => row(i + 1, seg, [seg])));
+  await app.call("statsActions.ts", "runTest", t2);
+  await app.settle(800);
+  const now = await app.page.evaluate((id) => window.neuromapStore.get().stats.boards.find((b) => b.id === id)?.pose, t2);
+  assert.deepEqual(now, pose, "its board lands where the old one stood");
+  t1 = t2;
 });
 
 test("a workspace saved with sources on the grids opens with them as wires", async () => {

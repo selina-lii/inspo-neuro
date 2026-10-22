@@ -13,8 +13,9 @@ export type CcgGrid = {
   cols: number; rows: number; sort: GridSort; segMode: "overlay" | "series"; axis: "x" | "y";
   segments: string[]; pairs: "shown" | "selected"; page: number; summon?: boolean;
   picking?: boolean;   // select mode: a click picks a card, a drag sweeps a run of them
-  tray?: string;   // the set of trays it shares its source's pairs with; each pair lives in one tray
-  keys?: string[];   // the pairs this tray holds; without keys, every pair no other tray in its set holds
+  tray?: string;   // the set of trays it shares its source's pairs with; a pair may sit in several, once in each
+  keys?: string[];   // the pairs this tray holds; the set's first tray has none and holds every pair but its `out`
+  out?: string[];
   list?: boolean;   // one column, an info line beside each pair
   view?: "ccg" | "stats";   // stats: each card plots the pair's value per curve, as its linked test measures it
   metric?: string;   // the stats metric that view plots
@@ -44,13 +45,13 @@ export type PairRange = { field: "strength" | "cs" | "rate"; segment: string; si
 /** A pair source: the server resolves its sessions, rules, states and ranges; pairs added by hand join them. */
 export type PairNode = {
   id: string; p: Vec3; q: Quat; summon?: boolean; label?: string;
-  sessions: string[]; conn_types: string[]; rules: Rule[]; states: string[]; ranges: PairRange[]; added: string[];
+  sessions: string[]; conn_types: string[]; segments: string[]; rules: Rule[]; states: string[]; ranges: PairRange[]; added: string[];
 };
 
-export const PICK_DEFAULTS = { sessions: [], conn_types: [], rules: [], states: [], ranges: [], added: [] };
+export const PICK_DEFAULTS = { sessions: [], conn_types: [], segments: [], rules: [], states: [], ranges: [], added: [] };
 
 /** What the server resolves a node's pick from. */
-export const pickQuery = (n: PairNode) => ({ sessions: n.sessions, conn_types: n.conn_types, rules: n.rules, states: n.states, ranges: n.ranges });
+export const pickQuery = (n: PairNode) => ({ sessions: n.sessions, conn_types: n.conn_types, segments: n.segments, rules: n.rules, states: n.states, ranges: n.ranges });
 
 /** A node's pairs: its pick's, then the ones added by hand. */
 export const nodePairs = (s: State, n: PairNode): string[] => [...new Set([...(s.picks[n.id] ?? []), ...n.added])];
@@ -76,18 +77,20 @@ export type GridItem = { key: string; session: string; ref: number; tgt: number;
 /** *trace* cut to the lags inside *xlim*. */
 export function windowed(trace: Trace, [lo, hi]: [number | null, number | null]): Trace {
   const keep = trace.lags.flatMap((x, i) => (x >= (lo ?? -Infinity) && x <= (hi ?? Infinity) ? [i] : []));
-  const cut = (ys?: number[]) => ys && keep.map((i) => ys[i]!);
-  return { lags: cut(trace.lags)!, ccg: cut(trace.ccg)!, baseline: cut(trace.baseline)!, p: cut(trace.p), pc: cut(trace.pc) };
+  const cut = <T extends number[] | null | undefined>(ys: T) => (ys && keep.map((i) => ys[i]!)) as T;
+  const acgs = trace.acgs && { ref: cut(trace.acgs.ref), tgt: cut(trace.acgs.tgt) };
+  return { lags: cut(trace.lags), ccg: cut(trace.ccg), baseline: cut(trace.baseline), p: cut(trace.p), pc: cut(trace.pc), acgs };
 }
 
 export const CELL = { w: 2.4, h: 1.4, depth: 1.2, info: 4 };   // cells sit edge to edge
 
 export const colsOf = (grid: CcgGrid) => (grid.list ? 1 : grid.cols);
 
-/** The pairs a tray keeps: its own keys, or none of the keys its sibling trays hold. */
+/** The pairs a tray keeps: its own keys, or all but its `out`. */
 export function trayKeys(s: State, grid: CcgGrid): { own: boolean; keys: Set<string> } {
   if (grid.keys) return { own: true, keys: new Set(grid.keys) };
-  return { own: false, keys: new Set(s.grids.filter((g) => g.tray && g.tray === grid.tray && g.keys).flatMap((g) => g.keys!)) };
+  // first trays saved before copies existed left out whatever their siblings held
+  return { own: false, keys: new Set(grid.out ?? s.grids.filter((g) => g.tray && g.tray === grid.tray && g.keys).flatMap((g) => g.keys!)) };
 }
 
 /** The trays in a grid's set, the first one first. */
