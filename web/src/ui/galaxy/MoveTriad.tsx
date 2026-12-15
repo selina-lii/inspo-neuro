@@ -53,7 +53,6 @@ export function MoveTriad() {
   });
 
   if (!picked || !gizmo || !movable(picked)) return null;
-  const turns = picked.kind !== "network";
 
   const start = (handle: Handle) => (e: ThreeEvent<PointerEvent>) => {
     if (e.button !== 0) return;
@@ -137,7 +136,7 @@ export function MoveTriad() {
           </mesh>
         );
       })}
-      {turns && AXES.map((a, i) => {
+      {AXES.map((a, i) => {
         const on = lit === `r${a.name}`;
         return (
           <group key={`r${a.name}`} quaternion={new Quaternion().setFromUnitVectors(new Vector3(0, 0, 1), a.dir)} {...handlers({ ring: i })}>

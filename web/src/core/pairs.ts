@@ -7,7 +7,8 @@ type Signed = { ei: "E" | "I"; strength: number };
 export function strongestFirst<T extends Signed>(xs: T[]): (a: T, b: T) => number {
   const kinds = new Set(xs.map((x) => x.ei));
   const strong = (x: T) => (kinds.size > 1 ? Math.abs(x.strength) : kinds.has("I") ? -x.strength : x.strength);
-  return (a, b) => strong(b) - strong(a);
+  // a pair with no value goes last
+  return (a, b) => Number(Number.isNaN(a.strength)) - Number(Number.isNaN(b.strength)) || strong(b) - strong(a);
 }
 
 export function orderedPairs(links: Link[], neurons: Neuron[], order: "strength" | "ref" | "type"): Link[] {

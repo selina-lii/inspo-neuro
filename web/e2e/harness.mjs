@@ -6,19 +6,27 @@ import { makeApi } from "./fixture.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
-export async function launch() {
-  const vite = await createServer({ root: ROOT, configFile: `${ROOT}/vite.config.ts`, server: { port: 0, strictPort: false }, logLevel: "error" });
+/** *extend*: a module's tests add its routes to the surrogate API. */
+export async function launch(extend = (api) => api) {
+  const vite = await createServer({ root: ROOT, configFile: `${ROOT}/vite.config.ts`, server: { port: 0, strictPort: false }, logLevel: "error",
+    // every dependency bundled up front: one found mid-test reloads the page
+    optimizeDeps: { entries: ["src/**/*.{ts,tsx}"] } });
   await vite.listen();
   const url = vite.resolvedUrls.local[0];
   const browser = await chromium.launch({ executablePath: process.env.BROWSER, headless: true, args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
   const page = await browser.newPage({ viewport: { width: 1600, height: 900 } });
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
-  const api = makeApi();
+  const api = extend(makeApi());
   await page.route("**/api/**", async (r) => {
     const u = new URL(r.request().url());
-    if (api.slow.ms) await new Promise((done) => setTimeout(done, api.slow.ms));
     const path = decodeURIComponent(u.pathname.replace(/^\/api/, ""));
+    if (api.slow.ms && path.includes(api.slow.only)) await new Promise((done) => setTimeout(done, api.slow.ms));
+    if (path.startsWith("/baselines/")) {
+      const [, , session, method, file] = path.split("/");
+      const a = api.baselines(session, method, file.replace(".bin", ""), u.searchParams.get("segment") ?? "all");
+      return r.fulfill({ body: Buffer.from(a.buffer), contentType: "application/octet-stream" });
+    }
     if (path.endsWith(".bin")) {
       const [, , session, file] = path.split("/");
       const a = api.bin(session, file.replace(".bin", ""), u.searchParams.get("segment") ?? "all");
@@ -31,7 +39,20 @@ export async function launch() {
     return r.fulfill({ json: out });
   });
   await page.goto(url);
-  await page.waitForFunction(() => window.neuromapStore?.get().links.length, null, { timeout: 60000 });
+  // a module with a tool of its own keeps the start screen up: the open project resumes from there
+  await page.waitForFunction(() => window.neuromapStore?.get().projects.length);
+  if (await page.evaluate(async () => (await import("/src/ext.ts")).PLUGINS.some((p) => p.launch))) await page.getByRole("button", { name: "surrogate" }).click();
+  await page.waitForFunction(() => window.neuromapStore?.get().networks.length, null, { timeout: 60000 });
+  // the tests' network draws day1's pairs: a pair filter of that session cabled into it
+  await page.evaluate(async () => {
+    const { addNode, patchNode } = await import("/src/gridActions.ts");
+    const { connect } = await import("/src/wireActions.ts");
+    addNode();
+    const node = window.neuromapStore.get().pairNodes.at(-1).id;
+    patchNode(node, { sessions: ["day1"], summon: false });
+    connect(`node:${node}`, "net:main");
+  });
+  await page.waitForFunction(() => window.neuromapStore.get().data.day1?.links.length, null, { timeout: 60000 });
   await page.waitForFunction(() => window.neuromapCamera, null, { timeout: 30000 });
   // panels closed: the tests look at objects in the space
   await page.evaluate(() => window.neuromapStore.set({ panels: window.neuromapStore.get().panels.map((p) => ({ ...p, closed: true })) }));
@@ -40,7 +61,11 @@ export async function launch() {
     /** The store's state, or a value computed from it in the page. */
     state: (f = (s) => s) => page.evaluate(`(${f})(window.neuromapStore.get())`),
     /** Run an app module's export in the page: the same module instance the app uses. */
-    call: (module, fn, ...args) => page.evaluate(async ([m, f, a]) => (await import(m))[f](...a), [`/src/${module}`, fn, args]),
+    call: async (module, fn, ...args) => {
+      // a module imported once and kept: an import inside every evaluate now and then loses Playwright its handle on the page
+      await page.waitForFunction(async (m) => ((window.__mods ??= {})[m] ??= await import(m)), `/src/${module}`);
+      return page.evaluate(([m, f, a]) => window.__mods[m][f](...a), [`/src/${module}`, fn, args]);
+    },
     /** Where a world point is on screen, in page pixels. */
     screen: (p) => page.evaluate(([x, y, z]) => {
       const c = window.neuromapCamera;
@@ -52,11 +77,10 @@ export async function launch() {
     /** Look straight at an object (its kind:id), from far enough to see it whole. */
     face: async (key) => {
       await page.evaluate(async (k) => {
-        const { centers, anchors } = await import("/src/ui/galaxy/tie/portAt.ts");
-        const c = centers.get(k);
-        const a = anchors.get(k.startsWith("board:") ? k.slice(6) : k);
-        const normal = c.at.clone().set(0, 0, 1).applyQuaternion(a.q);
-        const up = c.at.clone().set(0, 1, 0).applyQuaternion(a.q);
+        const { frames } = await import("/src/ui/galaxy/tie/portAt.ts");
+        const c = frames.get(k);
+        const normal = c.at.clone().set(0, 0, 1).applyQuaternion(c.q);
+        const up = c.at.clone().set(0, 1, 0).applyQuaternion(c.q);
         window.neuromapView.look(c.at, normal, up, c.size * 1.3);
       }, key);
       await page.waitForTimeout(600);

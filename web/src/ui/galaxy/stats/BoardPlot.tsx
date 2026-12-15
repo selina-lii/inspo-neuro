@@ -4,10 +4,11 @@ import { Vector2 } from "three";
 import type { StatsResult } from "../../../core/stats";
 import { BRACKET_STEP, type BoardLayout, type BoardRow } from "./boardGeometry";
 import { Label3D } from "./Label3D";
+import { BODY_LINE } from "../TitleBar";
 import { rimMaterial } from "./rim";
 import { Segments } from "./Segments";
 
-const TEXT = 0.2;
+const TEXT = BODY_LINE;
 
 // bodies, not flat shapes, so every row reads from any angle: a violin turned about its row's axis, a bar as a box
 function Violin({ row, toY, fade }: { row: BoardRow; toY(v: number): number; fade: number }) {

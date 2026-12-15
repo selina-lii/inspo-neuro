@@ -1,6 +1,7 @@
 // Neuron and probe positions in 3D units, from a session's neurons, links and shanks. Pure: shared by the network and its stack.
 import { neuronMetric, normalize, physicalFrame } from "../../core/derive";
-import type { LayoutKind, Link, Neuron, Point, Point3, Shank } from "../../core/types";
+import type { NetLayout } from "../../core/store";
+import type { Link, Neuron, Point, Point3, Shank } from "../../core/types";
 
 export const UNIT = 100;   // layout units per 3D unit
 
@@ -24,7 +25,7 @@ export function probes(neurons: Neuron[], shanks: Shank[], spacing: number): Pro
 
 /** Layout positions in 3D units: the 3D embedding, or the 2D layout lifted by a metric. In the physical layout a shank's
  * neurons stay packed sideways on their probe until it is expanded; their height always follows the metric. */
-export type Layout3Input = { layout: LayoutKind; embedding3: Point3[] | null; positions: Point[]; neurons: Neuron[]; links: Link[]; shanks: Shank[]; zMetric: string; spacing: number; lift?: number };   // lift: share of the metric height kept (a stack flattens its layers)
+export type Layout3Input = { layout: NetLayout; embedding3: Point3[] | null; positions: Point[]; neurons: Neuron[]; links: Link[]; shanks: Shank[]; zMetric: string; spacing: number; lift?: number };   // lift: share of the metric height kept (a stack flattens its layers)
 
 export function positions3(input: Layout3Input, expanded: Set<number>): Point3[] {
   const { layout, embedding3, positions, neurons, links, zMetric, spacing, shanks, lift = 1 } = input;

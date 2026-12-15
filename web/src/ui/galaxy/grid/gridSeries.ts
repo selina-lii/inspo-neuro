@@ -5,11 +5,16 @@ import { optionsOf, type CcgGrid } from "../../../core/grid";
 import type { StatsResult, StatsTest, StatsValue } from "../../../core/stats";
 import { gridCurves } from "../../../feedActions";
 import { statsApi } from "../../../io/stats";
+import { requests } from "../../../io/requests";
 import { stackOf } from "../../../stackActions";
 import { useStore } from "../../useStore";
 import { gridSource } from "../../../core/wires";
 
 export type Series = Record<string, Record<string, number | null>>;
+
+// one fetch per request, however many hooks ask for it
+const fetches = requests<Series>(true);
+const fetchSeries = (want: string, req: Parameters<typeof statsApi.series>[0]): Promise<Series> => fetches.get(want, () => statsApi.series(req));
 
 const cache = new WeakMap<StatsResult, { grid: string; rows: unknown; values: unknown; series: Series }>();
 
@@ -53,13 +58,15 @@ export function useSeries(grid: CcgGrid, keys: string[]): { values: Series; metr
   const s = useStore();
   const linked = seriesResult(s, grid, keys);
   const [series, setSeries] = useState<{ want: string; values: Series } | null>(null);
-  const display = readable(s, grid)[0]?.test.config.display ?? null;
-  const req = { curves: gridCurves(grid), pairs: [...keys].sort(), metric: grid.metric ?? "Conn Strength", resolution: optionsOf(s, grid).res, display };
+  const o = optionsOf(s, grid);
+  // unlinked, CS follows the baseline and norms the grid's CCGs draw
+  const display = readable(s, grid)[0]?.test.config.display ?? { ...o.cs, baseline_method: o.method ?? "conv", norms: o.norms };
+  const req = { curves: gridCurves(grid), pairs: [...keys].sort(), metric: grid.metric ?? "Conn Strength", resolution: o.res, display };
   const want = JSON.stringify(req);
   useEffect(() => {
-    if (grid.view !== "stats" || !keys.length || linked) return;
+    if (grid.view !== "stats" || !keys.length || linked || o.method === "none") return;
     let live = true;
-    statsApi.series(req).then((values) => live && setSeries({ want, values }), fail);
+    fetchSeries(want, req).then((values) => live && setSeries({ want, values }), fail);
     return () => void (live = false);
   }, [grid.view, want, Boolean(linked)]);
   if (linked) return { values: linked.series, metric: linked.result.metric };

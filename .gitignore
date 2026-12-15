@@ -25,3 +25,6 @@ venv/
 # test output
 playwright-report/
 test-results/
+
+# modules symlinked in, each from its own repository
+web/plugins/

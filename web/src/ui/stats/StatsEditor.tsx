@@ -1,22 +1,27 @@
 // One stats test: how to test, the group rows, run and save, and the result text. Mirrors the Qt StatsTestPanel.
 import { useMemo, useState } from "react";
 import { lockColumn, lockedColumn, newRow, PICKER_ORDER, resolveFollows, type StatsOptions, type StatsTest, type TestConfig, type ViewConfig } from "../../core/stats";
-import { pickFamily, runTest, saveTest, setRows, updateConfig } from "../../statsActions";
+import { pickFamily, runTest, saveTest, setRows, setUniversal, toggleUniversal, updateConfig } from "../../statsActions";
+import { useStore } from "../useStore";
+import { RulesPicker } from "./RulesPicker";
 import { DisplayEditor } from "./DisplayEditor";
 import { StatsRowEditor } from "./StatsRowEditor";
+import { NumField } from "../NumField";
 
 const TEST_FLAGS: [keyof TestConfig, string, string][] = [
   ["nonparametric", "nonparametric", ""],
   ["log_transform", "log-transform", ""],
   ["zscore", "zscore", "plot each pair from its first-row value, in its own SDs across rows"],
   ["remove_outliers", "remove outliers", "drop >3 SD pairs before testing"],
+  ["exclude_zero", "exclude 0", "drop zero values before testing"],
   ["post_hoc", "post hoc", "the ANOVA's pairwise post-hoc test"],
   ["greenhouse_geisser", "G-G", "Repeated-measures ANOVA: Greenhouse-Geisser sphericity correction. The test assumes the differences between every two rows have equal variance; when they do not, p comes out too small. G-G scales both df by ε (1 = no violation) and reports the corrected p. The result text always states ε and Mauchly's test, and whether p is corrected."],
 ];
-const VIEW_FLAGS: [keyof ViewConfig, string][] = [["violin", "violin"], ["outliers", "show outliers"], ["sig_brackets", "sig. brackets"], ["show_n", "n in title"]];
+const VIEW_FLAGS: [keyof ViewConfig, string][] = [["violin", "violin"], ["outliers", "show outliers"], ["sig_brackets", "sig. brackets"], ["trend", "trend ~"], ["show_n", "n in title"]];
 
 export function StatsEditor({ test, options }: { test: StatsTest; options: StatsOptions }) {
   const { config } = test;
+  const universal = useStore().stats.universal;
   const resolved = useMemo(() => resolveFollows(config.rows, options), [config.rows, options]);
   const [name, setName] = useState(test.name);
   const [showCs, setShowCs] = useState(false);
@@ -46,9 +51,23 @@ export function StatsEditor({ test, options }: { test: StatsTest; options: Stats
           {options.p_adjust.map((m) => <option key={m}>{m}</option>)}
         </select>
         <span className="sep" />
-        <label title="test this many randomly sampled pairs (the same pairs in every row of a matched test); each run draws a new sample">
-          thin <input type="number" min={0} className="num-input" value={config.test.thin} onChange={(e) => setTest({ thin: Math.max(0, Number(e.target.value)) })} />
+        <label title="what a value belongs to: each pair, or each ref / tgt / any neuron of the rows' pairs, counted once (the mean of its pairs; a firing rate is the neuron's own), matched across rows">
+          unit <select value={config.test.unit ?? "pairs"} onChange={(e) => setTest({ unit: e.target.value })}>
+            {["pairs", "ref", "tgt", "both"].map((u) => <option key={u}>{u}</option>)}
+          </select>
         </label>
+        <label title="test this many randomly sampled pairs (the same pairs in every row of a matched test); each run draws a new sample">
+          sample pairs <NumField min={0} className="num-input" value={config.test.thin} onCommit={(v) => setTest({ thin: Math.max(0, v ?? 0) })} />
+        </label>
+        <label title="test only pairs on (significant) in this many rows (segments), after excluding zeros; empty = any">
+          in rows <NumField min={0} className="num-input" value={config.test.in_rows_min || null} onCommit={(v) => setTest({ in_rows_min: Math.max(0, v ?? 0) })} />
+          – <NumField min={0} className="num-input" value={config.test.in_rows_max || null} onCommit={(v) => setTest({ in_rows_max: Math.max(0, v ?? 0) })} />
+        </label>
+        <span className="sep" />
+        <label title="every row's pairs also meet the universal rules, the same set in every test that switches it on">
+          <input type="checkbox" disabled={!universal.length && !config.universal_rules?.length} checked={Boolean(config.universal_rules?.length)} onChange={(e) => toggleUniversal(test.id, e.target.checked)} />universal rules
+        </label>
+        <RulesPicker rules={universal} options={options} onChange={setUniversal} />
       </div>
 
       <div className="stats-rows">
@@ -82,6 +101,10 @@ export function StatsEditor({ test, options }: { test: StatsTest; options: Stats
         {test.stale && <span className="muted" title="a grid feeding this test changed since the result shown">grid changed: run again</span>}
         <input placeholder="name to save as" value={name} onChange={(e) => setName(e.target.value)} />
         <button disabled={!test.job || !name.trim()} title={test.job ? "" : "run first: a save stores this run's result"} onClick={() => saveTest(test.id, name.trim())}>save</button>
+        {test.name && (
+          <button disabled={!test.job} title={test.job ? `overwrite ${test.name} with this run; the old file is backed up` : "run first: a save stores this run's result"}
+            onClick={() => saveTest(test.id, test.name)}>save to {test.name}</button>
+        )}
       </div>
       {test.error && <div className="stats-error">{test.error}</div>}
       {test.warnings.map((w) => <div className="stats-warning" key={w}>{w}</div>)}

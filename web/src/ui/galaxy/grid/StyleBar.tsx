@@ -4,6 +4,7 @@ import { layerCurve, setCurveStyle } from "../../../gridActions";
 import { useStore } from "../../useStore";
 import { FloatBar } from "../stats/BoardOverlay";
 import { styleLabels } from "./StyleNodeObject";
+import { NumField } from "../../NumField";
 
 export function StyleBar({ node }: { node: StyleNode }) {
   const s = useStore();
@@ -18,7 +19,7 @@ export function StyleBar({ node }: { node: StyleNode }) {
             <span className="sep" />
             <span>{label}</span>
             <input type="color" value={c.color} title="colour" onChange={(e) => set({ color: e.target.value })} />
-            <input type="number" min={0.2} max={8} step={0.2} style={{ width: 44 }} value={c.width} title="line thickness" onChange={(e) => e.target.value && set({ width: Number(e.target.value) })} />
+            <NumField min={0.2} max={8} step={0.2} style={{ width: 44 }} value={c.width} title="line thickness" onCommit={(v) => v !== null && set({ width: v })} />
             <input type="range" min={0.05} max={1} step={0.05} style={{ width: 56 }} value={c.alpha} title={`opacity ${Math.round(c.alpha * 100)}%`} onChange={(e) => set({ alpha: Number(e.target.value) })} />
             <button title="lay it over the next segment" onClick={() => layerCurve(node.id, labels, label, 1)}>▲</button>
             <button title="lay it under the next segment" onClick={() => layerCurve(node.id, labels, label, -1)}>▼</button>

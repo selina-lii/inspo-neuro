@@ -1,22 +1,21 @@
-// The pieces a network is drawn from in 3D: links batched into a few fat-line objects, their arrowheads, and the neurons as
-// instanced shapes. The main view and every network copy use them.
+// The pieces a network layer is drawn from in 3D: links batched into a few fat-line objects, their arrowheads, and the
+// neurons as instanced shapes.
 import { useThree, type ThreeEvent } from "@react-three/fiber";
 import { useEffect, useMemo, useRef } from "react";
 import { Color, ConeGeometry, InstancedMesh, Matrix4, Object3D, Quaternion, SphereGeometry, Vector3 } from "three";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
-import { clickNeuron, focusPair, select } from "../../actions";
-import { neuronColors, PICK_COLOR, type LinkStyle } from "../../core/colors";
+import { PICK_COLOR, type LinkStyle } from "../../core/colors";
 import { linkKey, type Link, type Neuron, type Point3 } from "../../core/types";
-import { useStore } from "../useStore";
+import { Label3D } from "./stats/Label3D";
 import type { Probe } from "./layout3";
 import { curve, SEGMENTS } from "./curve";
 import { modKey } from "./pointer";
 
 const WIDTHS = [1.6, 3, 5];   // px, by strength step
 
-export type Batch = { key: string; width: number; dashed: boolean; opacity: number; dim: boolean; halo: boolean; links: { link: Link; color: string; color2?: string }[] };
+export type Batch = { key: string; width: number; dashed: boolean; opacity: number; dim: boolean; halo: boolean; links: { link: Link; color: string; color2?: string; parts?: string[] }[] };
 
 /** Links grouped by how they draw (width step, dash, dim, halo, faint): one line object per group. */
 /** `focus`: a clicked pair's key; every other link drops back but stays clickable. */
@@ -30,7 +29,7 @@ export function buildBatches(drawn: Link[], styles: Map<number, LinkStyle>, o: {
     const hush = Boolean(o.focus) && !halo && linkKey(link.ref, link.tgt) !== o.focus;
     const key = `${step}${dashed}${dim}${halo}${faint}${hush}`;
     const batch = out.get(key) ?? { key, width: WIDTHS[step]! + (halo ? 8 : 0), dashed, dim, halo, opacity: (faint ? Math.max(style.alpha, 0.15) : 0.92) * o.alpha * (hush ? 0.2 : 1), links: [] };
-    batch.links.push({ link, color: style.color, color2: style.color2 });
+    batch.links.push({ link, color: style.color, color2: style.color2, parts: style.parts });
     out.set(key, batch);
   };
   for (const link of drawn) {
@@ -42,8 +41,8 @@ export function buildBatches(drawn: Link[], styles: Map<number, LinkStyle>, o: {
   return [...out.values()];
 }
 
-/** `onPick`: a click on a link; another session's layer maps it to its own pair. */
-export function LinkBatch({ batch, pts, dark, onHover, onPick = focusPair }: { batch: Batch; pts: Point3[]; dark: boolean; onHover(key: string | null): void; onPick?(ref: number, tgt: number): void }) {
+/** `onPick`: a click on a link, *add* with ⌘ held. */
+export function LinkBatch({ batch, pts, dark, onHover, onPick }: { batch: Batch; pts: Point3[]; dark: boolean; onHover(key: string | null): void; onPick(ref: number, tgt: number, add: boolean): void }) {
   const size = useThree((t) => t.size);
   const object = useMemo(() => {
     const positionsArr: number[] = [];
@@ -51,17 +50,19 @@ export function LinkBatch({ batch, pts, dark, onHover, onPick = focusPair }: { b
     const owners: string[] = [];
     const color = new Color();
     const end = new Color();
-    for (const { link, color: tint, color2 } of batch.links) {
+    for (const { link, color: tint, color2, parts } of batch.links) {
       const a = pts[link.ref];
       const b = pts[link.tgt];
       if (!a || !b) continue;
       const line = curve(new Vector3(a.x, a.y, a.z), new Vector3(b.x, b.y, b.z));
       color.set(batch.halo ? PICK_COLOR : tint);
       end.set(batch.halo ? PICK_COLOR : color2 ?? tint);
-      const at = (i: number) => color.clone().lerp(end, i / (line.length - 1));
+      const n = line.length - 1;
+      // a link in several inputs: one even stretch per input, colour held across each
+      const at = parts && !batch.halo ? (i: number, j: number) => new Color(parts[Math.min(Math.floor(((i + j) / 2 / n) * parts.length), parts.length - 1)]) : (i: number) => color.clone().lerp(end, i / n);
       for (let i = 0; i < line.length - 1; i++) {
         positionsArr.push(line[i]!.x, line[i]!.y, line[i]!.z, line[i + 1]!.x, line[i + 1]!.y, line[i + 1]!.z);
-        const [c0, c1] = [at(i), at(i + 1)];
+        const [c0, c1] = parts && !batch.halo ? [at(i, i + 1), at(i, i + 1)] : [at(i, i), at(i + 1, i + 1)];
         colorsArr.push(c0.r, c0.g, c0.b, c1.r, c1.g, c1.b);
         owners.push(linkKey(link.ref, link.tgt));
       }
@@ -104,8 +105,7 @@ export function LinkBatch({ batch, pts, dark, onHover, onPick = focusPair }: { b
         const key = ownerOf(e);
         if (!key) return;
         const [ref, tgt] = key.split("-").map(Number) as [number, number];
-        onPick(ref, tgt);
-        if (modKey(e.nativeEvent)) select(new Set(), new Set([key]), true);
+        onPick(ref, tgt, modKey(e.nativeEvent));
       }}
     />
   );
@@ -152,18 +152,13 @@ export function Heads({ links, styles, pts, touch }: { links: Link[]; styles: Ma
   );
 }
 
-const NO_SELECTION = { neurons: new Set<number>(), links: new Set<string>() };
-
 const NONE_FADED = () => false;
 
-/** Neurons: tetrahedra for pyramidal cells, spheres for interneurons, coloured by area; `faded` ones see-through. */
-export function Neurons({ pts, touch, hidden, faded = NONE_FADED, onHover, layer }: {
-  pts: Point3[]; touch: number | null; hidden: (idx: number) => boolean; faded?: (idx: number) => boolean; onHover(idx: number | null): void; layer?: Neuron[];   // layer: another session's neurons, drawn inert
+/** Neurons: tetrahedra for pyramidal cells, spheres for interneurons, in *colors*; `faded` ones see-through, `lit` ones picked. */
+export function Neurons({ neurons, colors, lit, pts, touch, hidden, faded = NONE_FADED, onHover, onClick }: {
+  neurons: Neuron[]; colors: string[]; lit: Set<number>; pts: Point3[]; touch: number | null; hidden: (idx: number) => boolean; faded?: (idx: number) => boolean;
+  onHover(idx: number | null): void; onClick(idx: number, add: boolean): void;
 }) {
-  const s = useStore();
-  const neurons = layer ?? s.neurons;
-  const selection = layer ? NO_SELECTION : s.selection;
-  const colors = useMemo(() => neuronColors({ ...s, neurons }).colors, [neurons, s.neuronValues, s.neuronColor]);
   const pyr = useRef<InstancedMesh>(null);
   const int = useRef<InstancedMesh>(null);
   const pyrFaded = useRef<InstancedMesh>(null);
@@ -182,19 +177,19 @@ export function Neurons({ pts, touch, hidden, faded = NONE_FADED, onHover, layer
       members.forEach((idx, k) => {
         const p = pts[idx];
         if (!p) return;
-        const lit = selection.neurons.has(idx) || touch === idx;
+        const on = lit.has(idx) || touch === idx;
         dummy.position.set(p.x, p.y, p.z);
-        dummy.scale.setScalar(hidden(idx) ? 0 : lit ? 1.7 : 1);
+        dummy.scale.setScalar(hidden(idx) ? 0 : on ? 1.7 : 1);
         dummy.updateMatrix();
         mesh.setMatrixAt(k, dummy.matrix);
-        mesh.setColorAt(k, color.set(lit ? PICK_COLOR : colors[idx] ?? "#999"));
+        mesh.setColorAt(k, color.set(on ? PICK_COLOR : colors[idx] ?? "#999"));
       });
       mesh.count = members.length;
       mesh.instanceMatrix.needsUpdate = true;
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
       mesh.computeBoundingSphere();
     }
-  }, [pts, groups, selection, touch, neurons, colors, hidden]);
+  }, [pts, groups, lit, touch, neurons, colors, hidden]);
 
   const handlers = (members: number[]) => ({
     onPointerMove: (e: ThreeEvent<PointerEvent>) => {
@@ -203,11 +198,9 @@ export function Neurons({ pts, touch, hidden, faded = NONE_FADED, onHover, layer
     },
     onPointerOut: () => onHover(null),
     onClick: (e: ThreeEvent<MouseEvent>) => {
-      if (layer || e.delta > 4 || e.instanceId === undefined) return;
+      if (e.delta > 4 || e.instanceId === undefined) return;
       e.stopPropagation();
-      const idx = members[e.instanceId]!;
-      clickNeuron(idx);
-      if (modKey(e.nativeEvent)) select(new Set([idx]), new Set(), true);
+      onClick(members[e.instanceId]!, modKey(e.nativeEvent));
     },
   });
 
@@ -232,7 +225,8 @@ export function Neurons({ pts, touch, hidden, faded = NONE_FADED, onHover, layer
 
 /** One shank as a thin translucent bar with a tip at its deep end; hover expands its neurons, click keeps them expanded. */
 
-export function ProbeShank({ probe, open, onHover, onClick }: { probe: Probe; open: boolean; onHover(on: boolean): void; onClick(): void }) {
+// label in world units, so it zooms with the probe; dy staggers neighbours apart
+export function ProbeShank({ probe, open, onHover, onClick, label }: { probe: Probe; open: boolean; onHover(on: boolean): void; onClick(): void; label?: { text: string; dy: number } }) {
   const height = Math.max(probe.y1 - probe.y0, 0.5) + 0.6;
   const mid = (probe.y0 + probe.y1) / 2;
   const color = open ? "#3a6df0" : "#8a8f98";
@@ -257,6 +251,7 @@ export function ProbeShank({ probe, open, onHover, onClick }: { probe: Probe; op
         <coneGeometry args={[probe.w / 2, 0.4, 4]} />
         <meshStandardMaterial color={color} transparent opacity={open ? 0.35 : 0.18} depthWrite={false} />
       </mesh>
+      {label && <Label3D text={label.text} position={[probe.x, probe.y1 + 0.55 + label.dy, 0]} height={0.32} color={open ? "#3a6df0" : "#8a8f98"} bold={open} />}
     </group>
   );
 }

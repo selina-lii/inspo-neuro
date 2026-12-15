@@ -1,32 +1,29 @@
-// A network's selection box: an outline round its neurons and a title bar above it. Click the bar to select the network
+// A network's selection box: a box round its layers and a title bar above it. Click the bar to select the network
 // (pink outline, corner ticks where it can be resized); drag it to move a network that can move; Delete closes it.
 import type { ThreeEvent } from "@react-three/fiber";
 import { useMemo } from "react";
 import { BufferGeometry, Float32BufferAttribute } from "three";
 import { PICK_COLOR } from "../../core/colors";
-import { Label3D } from "./stats/Label3D";
-
-const BAR = 0.6;
+import { TITLE_BAR, TitleBar } from "./TitleBar";
 
 type Props = {
-  box: [number, number, number, number]; z: number; label: string; picked: boolean; onMenu(): void;
+  box: [number, number, number, number]; z: [number, number]; k: number; port: string; label: string; picked: boolean; onMenu(): void;
   onPress?: (e: ThreeEvent<PointerEvent>) => void;
 };
 
-export function NetworkFrame({ box: [x0, y0, x1, y1], z, label, picked, onMenu, onPress }: Props) {
-  const outline = useMemo(() => new BufferGeometry().setAttribute("position", new Float32BufferAttribute([
-    x0, y0, z, x1, y0, z, x1, y0, z, x1, y1 + BAR, z, x1, y1 + BAR, z, x0, y1 + BAR, z, x0, y1 + BAR, z, x0, y0, z,
-  ], 3)), [x0, y0, x1, y1, z]);
+export function NetworkFrame({ box: [x0, y0, x1, y1], z: [z0, z1], k, port, label, picked, onMenu, onPress }: Props) {
+  const top = y1 + TITLE_BAR * k;
+  const outline = useMemo(() => {
+    const face = (z: number) => [x0, y0, z, x1, y0, z, x1, y0, z, x1, top, z, x1, top, z, x0, top, z, x0, top, z, x0, y0, z];
+    const edges = [[x0, y0], [x1, y0], [x1, top], [x0, top]].flatMap(([x, y]) => [x!, y!, z0, x!, y!, z1]);
+    return new BufferGeometry().setAttribute("position", new Float32BufferAttribute([...face(z0), ...face(z1), ...edges], 3));
+  }, [x0, y0, x1, top, z0, z1]);
   return (
     <group onContextMenu={onMenu}>
-      <lineSegments geometry={outline}>
-        <lineBasicMaterial color={picked ? PICK_COLOR : "#3a6df0"} transparent opacity={picked ? 1 : 0.45} />
+      <lineSegments geometry={outline} userData={{ edge: true }}>
+        <lineBasicMaterial color={picked ? PICK_COLOR : "#8a8f98"} transparent opacity={picked ? 0.5 : 0.12} depthWrite={false} />
       </lineSegments>
-      <mesh position={[(x0 + x1) / 2, y1 + BAR / 2, z]} onPointerDown={onPress}>
-        <planeGeometry args={[x1 - x0, BAR]} />
-        <meshBasicMaterial color={picked ? PICK_COLOR : "#3a6df0"} transparent opacity={0.85} side={2} />
-      </mesh>
-      <Label3D text={label} position={[x0 + 0.15, y1 + BAR / 2, z + 0.01]} height={BAR * 0.55} color="#ffffff" anchor="left" bold />
+      <TitleBar x={x0} y={y1} z={z1 + 0.01} width={x1 - x0} k={k} title={label} color={picked ? PICK_COLOR : "#3a6df0"} bar={{ onPointerDown: onPress }} port={port} />
     </group>
   );
 }

@@ -2,11 +2,12 @@
 import type { CanvasTexture } from "three";
 import { optionsOf, styledCurve, type CcgGrid, type GridItem } from "../../../core/grid";
 import { store, type State } from "../../../core/store";
+import { hooks } from "../../../ext";
 import { api } from "../../../io/api";
 import { gridKey } from "../../panel/Legend";
 import { ccgTexture, plotPng, type Plot } from "../ccgTexture";
 import type { Series } from "./gridSeries";
-import { drawSeries } from "./seriesTexture";
+import { drawNote, drawSeries } from "./seriesTexture";
 
 export type Look = { keyed: boolean; ylim?: [number, number]; series: Series | null; metric: string };
 /** One image of a card: the segments it plots, drawn as a texture or saved as a PNG. */
@@ -17,17 +18,22 @@ export function cardsOf(s: State, grid: CcgGrid, item: GridItem, look: Look, tit
   if (grid.view === "stats") {
     if (!look.series) return [];
     const points = gridKey(s, grid).map(([label, color]) => ({ label, color, value: look.series![label]?.[item.key] ?? null }));
-    const draw = (picked: boolean) => drawSeries(item.title, points, look.metric, picked, ylim);
+    const draw = (picked: boolean) => drawSeries(item.title, points, look.metric, picked, ylim, optionsOf(s, grid).trendLine);
     return [{ segment: look.metric, draw, png: async () => (draw(false).image as HTMLCanvasElement).toDataURL("image/png") }];
   }
+  const view = hooks("views").flat().find((v) => v.id === grid.view);
+  if (view) return view.cards(s, grid, item, look);
   const o = optionsOf(s, grid);
   const styled = item.curves.map((c) => styledCurve(s, grid, c));
   const card = (segment: string, plot: Plot): Card => ({ segment, draw: (picked, near) => ccgTexture(plot, picked, near), png: () => plotPng(plot) });
   if (grid.segMode === "series") {
-    return styled.map((c) => card(c.label, { curves: [{ trace: c.trace, color: c.color, base: c.color, width: c.width, alpha: c.alpha }], fitScale: null, options: o, title: title ? `${title} · ${c.label}` : c.label, ylim }));
+    return styled.map((c) => card(c.label, { curves: [{ trace: c.trace, color: c.color, base: c.color, width: c.width, alpha: c.alpha, fit: c.fit, compare: c.compare }], fitScale: null, options: o, title: title ? `${title} · ${c.label}` : c.label, ylim }));
   }
-  if (!styled.length) return [];
-  const curves = [...styled].sort((a, b) => a.layer - b.layer).map((c) => ({ trace: c.trace, color: c.color, name: look.keyed ? "" : c.label, base: c.color, width: c.width, alpha: c.alpha }));
+  if (!styled.length) {
+    const draw = (picked: boolean) => drawNote(item.title, o.extend ? `${o.extend.split("|")[0]} not computed for this pair` : "no CCG for this pair", picked);
+    return [{ segment: "none", draw, png: async () => (draw(false).image as HTMLCanvasElement).toDataURL("image/png") }];
+  }
+  const curves = [...styled].sort((a, b) => a.layer - b.layer).map((c) => ({ trace: c.trace, color: c.color, name: look.keyed ? "" : c.label, base: c.color, width: c.width, alpha: c.alpha, fit: c.fit, compare: c.compare }));
   return [card(styled.map((c) => c.label).join("+"), { curves, fitScale: null, options: o, title, ylim })];
 }
 

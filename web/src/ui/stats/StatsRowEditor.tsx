@@ -1,5 +1,5 @@
 // One group row: colour, name, the pickers, and per picker whether it follows the row above.
-import { followedPickers, lockedColumn, PICKER_ORDER, type ListPickerKey, type PickerKey, type RowConfig, type StatsOptions } from "../../core/stats";
+import { familyItems, followedPickers, lockedColumn, PICKER_ORDER, type ListPickerKey, type PickerKey, type RowConfig, type StatsOptions } from "../../core/stats";
 import { ListPicker } from "./ListPicker";
 import { RulesPicker } from "./RulesPicker";
 
@@ -61,7 +61,7 @@ export function StatsRowEditor({ rows, resolved, index, options, onRows, onFamil
     return (
       <>{follow}
         <ListPicker plural={options.pickers[k as ListPickerKey].plural} items={options.pickers[k].items} selected={shown[field]} locked={locked} display={display}
-          empty={k === "seg" ? "whole session" : undefined} onChange={onChange} />
+          empty={k === "seg" ? "whole session" : undefined} onChange={onChange} families={k === "seg" ? familyItems(options) : undefined} />
       </>
     );
   };

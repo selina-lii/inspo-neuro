@@ -7,6 +7,7 @@ import { useStore } from "../../useStore";
 import { gridStyle } from "../../../core/wires";
 import { Label3D } from "../stats/Label3D";
 import { NODE_BAR, NodeShell } from "./NodeShell";
+import { BODY_LINE } from "../TitleBar";
 
 const ROW = 0.36;
 
@@ -22,12 +23,12 @@ export function StyleNodeObject({ node, dark }: { node: StyleNode; dark: boolean
   const lines = styleLabels(s, node).reverse();
   const width = (label: string) => node.curves.find((c) => c.label === label);
   return (
-    <NodeShell target={{ kind: "style", id: node.id }} title={node.label || "curve style"} height={NODE_BAR + Math.max(lines.length, 1) * ROW + 0.1} pose={node}
+    <NodeShell target={{ kind: "style", id: node.id }} label={node.label} height={NODE_BAR + Math.max(lines.length, 1) * ROW + 0.1} pose={node}
       place={(patch) => patchStyle(node.id, patch)} output={`style:${node.id}`} dark={dark}>
       {lines.length ? lines.map(([label, color], i) => (
         <Label3D key={label} text={`━━ ${label}${width(label) ? ` · ${width(label)!.width}px · ${Math.round(width(label)!.alpha * 100)}%` : ""}`}
-          position={[0.2, -(i + 0.5) * ROW - 0.05, 0]} height={0.2} color={color} anchor="left" bold />
-      )) : <Label3D text="cable it to a grid" position={[0.2, -0.5 * ROW - 0.05, 0]} height={0.2} color={dark ? "#d6d9de" : "#333333"} anchor="left" />}
+          position={[0.2, -(i + 0.5) * ROW - 0.05, 0]} height={BODY_LINE} color={color} anchor="left" bold />
+      )) : <Label3D text="cable it to a grid" position={[0.2, -0.5 * ROW - 0.05, 0]} height={BODY_LINE} color={dark ? "#d6d9de" : "#333333"} anchor="left" />}
     </NodeShell>
   );
 }

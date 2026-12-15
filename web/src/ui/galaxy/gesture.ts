@@ -45,6 +45,8 @@ export const pointerAt = { x: 0, y: 0 };
 
 window.addEventListener("pointermove", (e) => {
   [pointerAt.x, pointerAt.y] = [e.clientX, e.clientY];
+  // a release outside the page is never seen: no button held ends a held gesture
+  if (e.buttons === 0 && active && active.until !== "click") return finish();
   active?.move(rayAt(e.clientX, e.clientY), e);
 });
 window.addEventListener("pointerup", () => active?.until !== "click" && finish());
@@ -73,7 +75,7 @@ export function objectGesture(lead: Picked3, x: number, y: number, mode: Mode = 
       const [dx, dy] = [e.clientX - x, e.clientY - y];
       if (mode === "move") shift = r.ray.intersectPlane(plane, new Vector3())?.sub(grab) ?? shift;
       else if (mode === "depth") shift = camera.getWorldDirection(new Vector3()).multiplyScalar(-dy * camera.position.distanceTo(from.pivot) * 0.004);
-      else if (from.turns) {
+      else {
         const up = new Vector3(0, 1, 0).applyQuaternion(camera.quaternion);
         const right = new Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
         turn = new Quaternion().setFromAxisAngle(up, dx * 0.01).multiply(new Quaternion().setFromAxisAngle(right, dy * 0.01));

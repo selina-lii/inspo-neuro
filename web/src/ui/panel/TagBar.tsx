@@ -1,7 +1,7 @@
 // Tag the selection: the selected pairs into a pair group, or the selected neurons into a neuron group.
 import { useState } from "react";
 import { clearSelection, focusPair, select, tagSelection } from "../../actions";
-import { linkKey } from "../../core/types";
+import { pairKey, splitPair } from "../../core/session";
 import { useStore } from "../useStore";
 
 export function TagBar() {
@@ -9,7 +9,7 @@ export function TagBar() {
   const [group, setGroup] = useState("");
   const nPairs = s.selection.links.size;
   const nNeurons = s.selection.neurons.size;
-  const focusKey = s.focus?.kind === "pair" ? linkKey(s.focus.ref, s.focus.tgt) : null;
+  const focusKey = s.focus?.kind === "pair" ? pairKey(s.focus.session, s.focus.ref, s.focus.tgt) : null;
   const focusIn = focusKey !== null && s.selection.links.has(focusKey);
 
   return (
@@ -48,10 +48,11 @@ export function TagBar() {
       {nPairs > 0 && nPairs <= 12 && (
         <div className="chips">
           {[...s.selection.links].map((k) => {
-            const [ref, tgt] = k.split("-").map(Number) as [number, number];
+            const [session, ref, tgt] = splitPair(k);
+            const d = s.data[session];
             return (
-              <button key={k} className="tag" onClick={() => focusPair(ref, tgt)}>
-                #{s.neurons[ref]?.id}→#{s.neurons[tgt]?.id}
+              <button key={k} className="tag" onClick={() => focusPair(session, ref, tgt)}>
+                {session} #{d?.neurons[ref]?.id}→#{d?.neurons[tgt]?.id}
               </button>
             );
           })}

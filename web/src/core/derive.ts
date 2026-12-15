@@ -1,30 +1,6 @@
-// Pure derivations: visible links, neuron metrics, layout positions.
-import type { Filters, State } from "./store";
-import type { Area, Link, Neuron, Point, Shank } from "./types";
-
-/** A pair the same-channel / same-shank filters hide, whatever its link's other properties. */
-export function pairHidden(filters: Filters, neurons: Neuron[], ref: number, tgt: number): boolean {
-  const same = (f: (n: Neuron) => number | null) => {
-    const a = neurons[ref];
-    const b = neurons[tgt];
-    return Boolean(a && b && f(a) !== null && f(a) === f(b));
-  };
-  return (filters.hideSameChannel && same((n) => n.channel)) || (filters.hideSameShank && same((n) => n.probe_shank));
-}
-
-export function visibleLinks(links: Link[], filters: Filters, neurons: Neuron[]): Link[] {
-  return links.filter(
-    (link) =>
-      !pairHidden(filters, neurons, link.ref, link.tgt) &&
-      filters.types.has(link.type) &&
-      filters.states.has(link.state) &&
-      (!filters.groups.size ||
-        (filters.groupMode === "all" ? [...filters.groups].every((g) => link.groups.includes(g)) : link.groups.some((g) => filters.groups.has(g)))) &&
-      (!filters.rule || link.rules.includes(filters.rule)) &&
-      (!filters.confidentOnly || Boolean(link.fit?.confident)) &&
-      link.strength >= filters.minStrength,
-  );
-}
+// Pure derivations: neuron metrics, layout positions, the minesweeper neighbourhood.
+import type { State } from "./store";
+import type { Link, Neuron, Point, Shank } from "./types";
 
 export const METRICS = ["rate", "log rate", "x", "y", "out strength", "in strength", "out links", "in links"] as const;
 
@@ -124,22 +100,11 @@ export function axesLayout(neurons: Neuron[], links: Link[], x: string, y: strin
   return spreadShared(normalize(xs.map((v, i) => ({ x: v, y: -ys[i]! })), 1200 * spacing, false, 900 * spacing), 6 * spacing);
 }
 
-export function lerpPoints(a: Point[], b: Point[], t: number): Point[] {
-  if (a.length !== b.length) return b;
-  const e = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
-  return b.map((p, i) => ({ x: a[i]!.x + (p.x - a[i]!.x) * e, y: a[i]!.y + (p.y - a[i]!.y) * e }));
-}
-
-export function inArea(p: Point, area: Area): boolean {
-  return Math.abs(p.x - area.x) <= area.w / 2 && Math.abs(p.y - area.y) <= area.h / 2;
-}
-
-export const linksAmong = (links: Link[], neurons: Set<number>): Link[] => links.filter((l) => neurons.has(l.ref) && neurons.has(l.tgt));
-
-/** The neighbourhood the view narrows to: in minesweeper mode the opened neurons and their first-degree neighbours, else
- * a focused neuron and its own; null when nothing narrows it. Links kept touch an opened (or the focused) neuron. */
-export function neighbourhood(s: State, shown: Link[]): { neurons: Set<number>; keep(l: Link): boolean } | null {
-  const centres = s.sweep.on && s.sweep.open.size ? s.sweep.open : s.focus?.kind === "neuron" ? new Set([s.focus.idx]) : null;
+/** The neighbourhood a layer narrows to: in minesweeper mode the opened neurons and their first-degree neighbours, else a
+ * focused neuron and its own; null when nothing narrows it. Links kept touch an opened (or the focused) neuron. */
+export function neighbourhood(s: State, session: string, shown: Link[]): { neurons: Set<number>; keep(l: Link): boolean } | null {
+  const opened = [...s.sweep.open].filter((k) => k.startsWith(`${session}|`)).map((k) => Number(k.slice(session.length + 1)));
+  const centres = s.sweep.on && s.sweep.open.size ? new Set(opened) : s.focus?.kind === "neuron" && s.focus.session === session ? new Set([s.focus.idx]) : null;
   if (!centres) return null;
   const keep = (l: Link) => centres.has(l.ref) || centres.has(l.tgt);
   const neurons = new Set(centres);

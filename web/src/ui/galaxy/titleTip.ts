@@ -1,13 +1,15 @@
-// A 3D object's title bar: hovered, its full title in large type at the cursor; double-clicked, renamed.
-import type { ThreeEvent } from "@react-three/fiber";
-import type { CcgGrid, PairNode, StyleNode } from "../../core/grid";
+// A 3D object's title bar, or a panel row: hovered, its full title in large type at the cursor; double-clicked, renamed.
+import type { CcgGrid } from "../../core/grid";
+import { isNode, NODE_KINDS, nodesOf, type NodeKind } from "../../nodeKinds";
 import type { Board } from "../../core/stats";
-import { store } from "../../core/store";
+import { store, type Network } from "../../core/store";
 
 let tip: HTMLDivElement | null = null;
 const tipEl = () => (tip ??= document.body.appendChild(Object.assign(document.createElement("div"), { className: "title-tip" })));
 
-const show = (text: string, e: ThreeEvent<PointerEvent>) => {
+type At = { clientX: number; clientY: number };
+
+const show = (text: string, e: At) => {
   const el = tipEl();
   el.textContent = text;
   el.style.display = "block";
@@ -16,26 +18,26 @@ const show = (text: string, e: ThreeEvent<PointerEvent>) => {
 };
 const hide = () => void (tip && (tip.style.display = "none"));
 
-/** Hover handlers for a title bar. */
+/** Hover handlers for a title bar or a panel row. */
 export const titleTip = (text: string) => ({
-  onPointerOver: (e: ThreeEvent<PointerEvent>) => show(text, e),
-  onPointerMove: (e: ThreeEvent<PointerEvent>) => show(text, e),
+  onPointerOver: (e: At) => show(text, e),
+  onPointerMove: (e: At) => show(text, e),
   onPointerOut: hide,
 });
 
-type Named = { kind: "board" | "grid" | "node" | "style"; id: string };
+type Named = { kind: "board" | "grid" | "network" | NodeKind; id: string };
 
 /** Ask for an object's name; an empty answer goes back to its default. */
 export function rename({ kind, id }: Named): void {
   hide();
   const s = store.get();
-  const list = { board: s.stats.boards, grid: s.grids, node: s.pairNodes, style: s.styleNodes }[kind] as { id: string; label?: string }[];
+  const list: { id: string; label?: string }[] = isNode(kind) ? nodesOf(s, kind) : { board: s.stats.boards, grid: s.grids, network: s.networks }[kind];
   const answer = window.prompt("name", list.find((x) => x.id === id)?.label ?? "");
   if (answer === null) return;
   const label = answer.trim() || undefined;
   const named = <T extends { id: string; label?: string }>(xs: T[]) => xs.map((x) => (x.id === id ? { ...x, label } : x));
   if (kind === "board") store.setStats({ boards: named(s.stats.boards as (Board & { label?: string })[]) });
   else if (kind === "grid") store.set({ grids: named(s.grids as CcgGrid[]) });
-  else if (kind === "node") store.set({ pairNodes: named(s.pairNodes as PairNode[]) });
-  else store.set({ styleNodes: named(s.styleNodes as StyleNode[]) });
+  else if (kind === "network") store.set({ networks: named(s.networks as Network[]) });
+  else NODE_KINDS[kind].patch(id, { label });
 }

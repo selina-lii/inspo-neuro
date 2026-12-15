@@ -39,30 +39,27 @@ export type Link = {
 
 export type Acgs = { ref: number[] | null; tgt: number[] | null };
 
-export type Trace = { lags: number[]; ccg: number[]; baseline: number[]; p?: number[]; pc?: number[]; acgs?: Acgs };
+// overlays: a module's per-bin rows in the CCG's counts, normalized and summed as it is; marks: its one value per pair
+export type Trace = { lags: number[]; ccg: number[]; baseline: number[]; overlays?: Record<string, number[]>; marks?: Record<string, number>; p?: number[]; pc?: number[]; acgs?: Acgs };
 
 export type FitPeak = { center: number; fwhm: number; edges: [number, number]; confident: boolean; called: boolean; mono: boolean };
+
+/** A hand-set peak in ms and the one-peak template fitted to it, in raw counts; no template where the fit failed. */
+export type HandLabel = { center: number; edge: number; fwhm: number | null; lags: number[] | null; curve: number[] | null };
 
 export type PairDetail = {
   type: string;
   lowres: Trace;
   highres: Trace;
-  fit: FitSummary & { lags?: number[]; curve?: number[]; peaks?: FitPeak[] };
+  fit: FitSummary & { lags?: number[]; curve?: number[]; peaks?: FitPeak[]; hand_label?: HandLabel | null; [extra: string]: unknown };   // extra: a module's fields
 };
 
 /** A probe shank's extent in probe units; `inferred` when the dataset has no probe and the neurons outline it. */
 export type Shank = { id: number; x0: number; x1: number; y0: number; y1: number; inferred: boolean };
 
-export type LayoutKind = "physical" | "embedding" | "axes" | "manual";
-
 export type Point = { x: number; y: number };
 
 export type Point3 = { x: number; y: number; z: number };
-
-export type Selection = { neurons: Set<number>; links: Set<string> };
-
-/** A named region of the map; its name is the tag that dropping neurons into it applies. Centre-based box, world units. */
-export type Area = { id: string; name: string; x: number; y: number; w: number; h: number };
 
 export const linkKey = (ref: number, tgt: number): string => `${ref}-${tgt}`;
 
@@ -83,3 +80,6 @@ export type GroupMeta = { hotkey: string; color: string; notes: string };
 
 /** A stored extend unit: a wider CCG window saved from the Qt panel. */
 export type ExtendUnit = { name: string; window_ms: number; bin_ms: number; n_computed: number; segment: string };
+
+/** Peak-fit blocks the server is fitting, the first under way with its pairs done of all. */
+export type FitJobs = { queued: [string, string][]; progress: [number, number] | null };

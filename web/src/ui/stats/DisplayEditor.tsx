@@ -1,8 +1,7 @@
 // The CS settings a test computes under, laid out as NeuroPy's Normalization and Baseline & Connection Strength sections.
-import { useEffect, useState, type ReactNode } from "react";
-import { fail } from "../../actions";
-import { api } from "../../io/api";
+import { useState, type ReactNode } from "react";
 import { useStore } from "../useStore";
+import { NumField } from "../NumField";
 
 type Display = Record<string, unknown>;
 type Interval = [number | null, number | null];
@@ -50,9 +49,7 @@ export function DisplayEditor({ display, defaults, onChange }: { display: Displa
   const mono = d.peak_mono_window as [number, number];
   const tails = (d.tail_window as Interval[]).length ? (d.tail_window as Interval[]) : [[null, null] as Interval];
   const setTail = (i: number, k: 0 | 1, text: string) => set({ tail_window: tails.map((t, j) => (j === i ? (k ? [t[0], sec(text)] : [sec(text), t[1]]) : t)) });
-  const session = useStore().session;
-  const [extends_, setExtends] = useState<string[]>([]);
-  useEffect(() => void (session && api.extends(session).then(({ units }) => setExtends([...new Set(units.map((u) => u.name))].sort())).catch(fail)), [session]);
+  const extends_ = [...new Set(Object.values(useStore().data).flatMap((x) => x.extendUnits.map((u) => u.name)))].sort();
 
   return (
     <div className="qsections">
@@ -84,15 +81,15 @@ export function DisplayEditor({ display, defaults, onChange }: { display: Displa
             onChange={(e) => set({ cs_fit_source: e.target.value })}>
             {["whole recording", "per segment"].map((x) => <option key={x}>{x}</option>)}
           </select>
-          <input type="number" min={0.1} max={50} step={0.1} style={{ width: 56 }} value={+((d.cs_flat as number) * 100).toPrecision(4)} title="The whole peak ends where the fit falls below this share of its height"
-            onChange={(e) => e.target.value && set({ cs_flat: Number(e.target.value) / 100 })} /><span>% flat</span>
+          <NumField min={0.1} max={50} step={0.1} style={{ width: 56 }} value={+((d.cs_flat as number) * 100).toPrecision(4)} title="The whole peak ends where the fit falls below this share of its height"
+            onCommit={(v) => v !== null && set({ cs_flat: v / 100 })} /><span>% flat</span>
         </div>
         <div className="qrow wrap">
           <span>Peak fit: mono</span><input className="qms" defaultValue={ms(mono[0])} key={`m0${mono[0]}`} onBlur={(e) => set({ peak_mono_window: [sec(e.target.value) ?? 0, mono[1]] })} />
           <span>–</span><input className="qms" defaultValue={ms(mono[1])} key={`m1${mono[1]}`} onBlur={(e) => set({ peak_mono_window: [mono[0], sec(e.target.value) ?? 0] })} /><span>ms</span>
-          <span>max peaks:</span><input type="number" min={1} max={3} style={{ width: 40 }} value={d.peak_max as number} onChange={(e) => e.target.value && set({ peak_max: Number(e.target.value) })} />
-          <span>tolerance:</span><input type="number" min={0.25} max={4} step={0.25} style={{ width: 52 }} value={d.peak_tolerance as number} title="Above 1 loosens what counts as a confident peak and admits extra peaks more easily"
-            onChange={(e) => e.target.value && set({ peak_tolerance: Number(e.target.value) })} />
+          <span>max peaks:</span><NumField min={1} max={3} style={{ width: 40 }} value={d.peak_max as number} onCommit={(v) => v !== null && set({ peak_max: v })} />
+          <span>tolerance:</span><NumField min={0.25} max={4} step={0.25} style={{ width: 52 }} value={d.peak_tolerance as number} title="Above 1 loosens what counts as a confident peak and admits extra peaks more easily"
+            onCommit={(v) => v !== null && set({ peak_tolerance: v })} />
           <span>fit:</span>
           <select value={d.peak_loss as string} title="gaussian: least squares on the excess, weighted by the baseline; poisson: likelihood of the raw counts under baseline + peaks" onChange={(e) => set({ peak_loss: e.target.value })}>
             {["gaussian", "poisson"].map((x) => <option key={x}>{x}</option>)}

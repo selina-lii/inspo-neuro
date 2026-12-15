@@ -1,5 +1,5 @@
 // CCG grids feeding stats tests: a row per grid segment drawing from the grid's pairs alone, kept in step with the grid.
-import { traysOf, type CcgGrid } from "./core/grid";
+import { gridSegments, traysOf, type CcgGrid } from "./core/grid";
 import { newRow, type RowConfig } from "./core/stats";
 import { store } from "./core/store";
 import { gridSource, idOf } from "./core/wires";
@@ -18,7 +18,7 @@ function gridLabel(grid: CcgGrid): string {
 export function gridCurves(grid: CcgGrid): { label: string; segments: string[] }[] {
   const source = gridSource(store.get(), grid.id);
   const st = source?.startsWith("board:") ? stackOf(idOf(source)) : null;
-  return st ? st.rows.map((r) => ({ label: r.name, segments: r.segments })) : grid.segments.map((seg) => ({ label: seg, segments: [seg] }));
+  return st ? st.rows.map((r) => ({ label: r.name, segments: r.segments })) : gridSegments(store.get(), grid).map((seg) => ({ label: seg, segments: [seg] }));
 }
 
 /** A test's rows with a grid's rows in step with its pairs and curves; what was set on a row by hand stays. */

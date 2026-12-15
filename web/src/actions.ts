@@ -1,24 +1,28 @@
 // User actions: each reads the store, calls the API, and writes the result back.
-import { axesLayout, inArea, lerpPoints, linksAmong, normalize, physicalLayout, visibleLinks } from "./core/derive";
 import { orderedPairs, stepPair } from "./core/pairs";
-import type { Pose } from "./core/stats";
-import { activeSegment, DEFAULT_PANELS, panelCcg, store, type CcgOptions, type MapInstance, type NetworkCopy, type SpacePanel } from "./core/store";
-import { linkKey, type Area, type LayoutKind, type Link, type Neuron, type Point } from "./core/types";
-import { api, toPoints, type FitProgress } from "./io/api";
-import { loadTraces, tracesKey } from "./io/traces";
+import { pairKey, splitPair } from "./core/session";
+import type { Pose, Quat } from "./core/stats";
+import { panelKind } from "./panelKinds";
+import { DEFAULT_CCG, DEFAULT_NET, DEFAULT_PANELS, panelCcg, store, type CcgOptions, type Focus, type NetConfig, type Network, type SpacePanel } from "./core/store";
+import { linkKey, type Link, type Neuron } from "./core/types";
+import { gridConfig, netConfig, panelNet } from "./core/wires";
+import { hooks } from "./ext";
+import { api } from "./io/api";
+import { forgetTraces } from "./io/traces";
+import { ensureSegLinks, forgetSessions, indexed, loadEmbedding3, patchSession, remeasure } from "./sessionActions";
+import { netKeys } from "./stackActions";
 import { dropPort } from "./wireActions";
-import { mainAtOf, mainHiddenOf, networksOf, newWorkspace, openWorkspace } from "./workspaceActions";
+import { newWorkspace, openWorkspace } from "./workspaceActions";
 import { record, undo } from "./history";
 import { clearPick } from "./statsActions";
 
-let animation = 0;
-let fitTimer = 0;
-
 export function fail(error: unknown): void {
+  // a read cancelled by a switch is not an error
+  if (error instanceof DOMException && error.name === "AbortError") return;
   store.set({ busy: null, error: error instanceof Error ? error.message : String(error) });
 }
 
-type Place = { project: string; workspace: string; session: string; layout: LayoutKind; view: "2d" | "3d"; focus: ReturnType<typeof store.get>["focus"] };
+type Place = { project: string; workspace: string; focus: Focus };
 
 function savedPlace(): Place | null {
   try {
@@ -30,27 +34,44 @@ function savedPlace(): Place | null {
 
 // where the viewer is, so a reload (or a code change in dev) comes back to it
 store.subscribe(() => {
-  const { project, workspace, session, layout, view, focus } = store.get();
-  if (!project || !workspace || !session) return;
+  const { project, workspace, focus } = store.get();
+  if (!project || !workspace) return;
   try {
-    window.localStorage.setItem("neuromap:place", JSON.stringify({ project, workspace, session, layout, view, focus }));
+    window.localStorage.setItem("neuromap:place", JSON.stringify({ project, workspace, focus }));
   } catch {
-    // storage blocked: reloads start at the first session
+    // storage blocked: reloads start at the latest workspace
   }
 });
 
-/** A project already open on the server comes back as it was; otherwise the picker asks for one. */
+// open on the server at launch: picked from the start screen, it comes back without a reload
+export let resumable: string | null = null;
+
+/** A project already open on the server comes back as it was, unless modules offer tools at launch; otherwise the picker asks for one. */
 export async function boot(): Promise<void> {
   try {
-    const ccg = JSON.parse(window.localStorage.getItem("neuromap:ccg") ?? "null");
-    if (ccg) store.set({ ccg: { ...store.get().ccg, ...ccg } });
-  } catch {
-    // unreadable: default plot options
+    const { projects, labels, open } = await api.projects();
+    store.set({ projects, projectLabels: labels });
+    resumable = open;
+    if (open && !hooks("launch").length) await resume(open);
+  } catch (error) {
+    fail(error);
   }
+}
+
+export async function resume(name: string): Promise<void> {
+  resumable = null;
   try {
-    const { projects, open } = await api.projects();
-    store.set({ projects });
-    if (open) await afterOpen(savedPlace());
+    await afterOpen(name, savedPlace());
+  } catch (error) {
+    fail(error);
+  }
+}
+
+/** Shows *label* in place of the project's folder name; empty restores the folder name. */
+export async function labelProject(name: string, label: string): Promise<void> {
+  try {
+    const r = await api.labelProject(name, label);
+    store.set({ projectLabels: { ...store.get().projectLabels, [name]: r.label } });
   } catch (error) {
     fail(error);
   }
@@ -60,75 +81,31 @@ export async function boot(): Promise<void> {
 export async function openProject(name: string, back = false): Promise<void> {
   const { unsaved, project } = store.get();
   if (unsaved && !window.confirm(`${unsaved} unsaved edit(s) in ${project}. Discard them and open ${name}?`)) return;
-  window.clearTimeout(fitTimer);
-  store.set({ busy: `Opening ${name}…`, error: null, session: null, fitProgress: null });
+  store.set({ busy: `Opening ${name}…`, error: null });
   try {
     const place = back ? savedPlace() : null;
     await api.open(name, unsaved > 0);
     store.set({ unsaved: 0 });
-    await afterOpen(place);
+    await afterOpen(name, place);
   } catch (error) {
     fail(error);
   }
 }
 
-// a project reopens the workspace it was on, else its latest; a new one only when it has none
-async function afterOpen(place: Place | null): Promise<void> {
-  const [info, { names }] = await Promise.all([api.sessions(), api.workspaces()]);
+// a project reopens the workspace it was on, else its latest; a new one only when it has none. The workspace lays out
+// while the server is still loading the project, and its objects fill in as their data lands.
+async function afterOpen(name: string, place: Place | null): Promise<void> {
+  const { names } = await api.workspaces();
+  forgetSessions();
+  store.set({ workspaces: names, project: name, sessions: [], busy: null, focus: null, selection: { neurons: new Set(), links: new Set() } });
+  const back = place?.project === name && names.includes(place.workspace) ? place : null;
+  const opened = names.length ? openWorkspace(back?.workspace ?? names[0]!) : newWorkspace();
+  const info = await api.sessions();
   countUnsaved();
-  store.set({ workspaces: names, project: info.name, sessions: info.sessions, pairGroups: info.pair_groups, neuronGroups: info.neuron_groups, groupMeta: info.group_meta, busy: null });
-  if (!info.sessions[0]) return store.set({ neurons: [], links: [], positions: [], areas: [], error: `${info.name} has no sessions with stored CCGs.` });
-  const back = place?.project === info.name && names.includes(place.workspace) ? place : null;
-  if (!names.length) await newWorkspace();
-  else await openWorkspace(back?.workspace ?? names[0]!);
-  if (back && back.session === store.get().session) {
-    store.set({ focus: back.focus });
-    if (back.layout !== "physical") await setLayout(back.layout);
-  }
-}
-
-export async function openSession(session: string): Promise<void> {
-  store.set({
-    busy: `Loading ${session}…`, error: null, session, focus: null, embedding3: null, traces: null, segLinks: {}, neuronValues: null, themes: {}, extendUnits: [],
-    maps: [{ id: "m0", segment: "all", dx: 0, dy: 0 }], activeMap: "m0", selection: { neurons: new Set(), links: new Set() }, networks: networksOf(session), mainHidden: mainHiddenOf(session), mainAt: mainAtOf(session),
-  });
-  try {
-    const [{ neurons, links, shanks }, { areas }, { segments, bounds }] = await Promise.all([api.session(session), api.areas(session), api.segments(session)]);
-    store.set({ neurons, links: indexed(links), shanks, areas, segments, bounds, positions: physicalLayout(neurons, shanks, store.get().spacing), layout: "physical", busy: null });
-    showSegment(session, "all");
-    for (const n of store.get().networks) ensureSegLinks(session, n.segment);
-    api.neuronValues(session).then((v) => store.get().session === session && store.set({ neuronValues: v }), fail);
-    api.themes(session).then((t) => store.get().session === session && store.set({ themes: t }), fail);
-    api.extends(session).then((e) => store.get().session === session && store.set({ extendUnits: e.units }), fail);
-    pollFits(await api.startFits(session));
-  } catch (error) {
-    fail(error);
-  }
-}
-
-/** Links carry their position in the session list: per-segment arrays are in that order. */
-const indexed = (links: Link[]): Link[] => links.map((l, i) => ({ ...l, i }));
-
-/** Load a segment's link values and CCG traces; the store says when each is ready. */
-export function showSegment(session: string, segment: string): void {
-  ensureSegLinks(session, segment);
-  loadTraces(session, segment).then(() => {
-    const s = store.get();
-    if (s.session === session && activeSegment(s) === segment) store.set({ traces: tracesKey(session, segment) });
-  }, fail);
-}
-
-const segLinksPending = new Set<string>();
-
-export function ensureSegLinks(session: string, segment: string): void {
-  const norms = store.get().ccg.norms;
-  const ask = `${session}:${segment}:${norms.join()}`;
-  if (store.get().segLinks[segment]?.norms === norms.join() || segLinksPending.has(ask)) return;
-  segLinksPending.add(ask);
-  api.segmentLinks(session, segment, norms).then((v) => {
-    // an answer for norms since changed is dropped: the CS it carries is on the old scale
-    if (store.get().session === session && store.get().ccg.norms.join() === norms.join()) store.set({ segLinks: { ...store.get().segLinks, [segment]: { ...v, norms: norms.join() } } });
-  }, fail).finally(() => segLinksPending.delete(ask));
+  store.set({ sessions: info.sessions, pairGroups: info.pair_groups, neuronGroups: info.neuron_groups, groupMeta: info.group_meta });
+  if (!info.sessions[0]) return store.set({ error: `${info.name} has no sessions with stored CCGs.` });
+  await opened;
+  if (back?.focus && info.sessions.includes(back.focus.session)) store.set({ focus: back.focus });
 }
 
 /** The CCG panel's options; new normalizations re-measure every segment's CS, the old one drawn until the new arrives. */
@@ -137,89 +114,58 @@ export function setCcgOptions(patch: Partial<CcgOptions>): void {
   const ccg = { ...s.ccg, ...patch };
   const renorm = ccg.norms.join() !== s.ccg.norms.join();
   store.set({ ccg });
-  try {
-    window.localStorage.setItem("neuromap:ccg", JSON.stringify(ccg));
-  } catch {
-    // storage blocked: options reset on reload
-  }
-  if (renorm && s.session) for (const m of s.maps) ensureSegLinks(s.session, m.segment);
+  if (renorm) remeasure();
 }
 
-/** A map shows *segment*; the active map's segment also drives the CCG plot. */
-export function setMapSegment(mapId: string, segment: string): void {
-  const s = store.get();
-  store.set({ maps: s.maps.map((m) => (m.id === mapId ? { ...m, segment } : m)), activeMap: mapId, traces: null });
-  if (s.session) showSegment(s.session, segment);
-}
-
-export function setActiveMap(mapId: string): void {
-  const s = store.get();
-  const segment = s.maps.find((m) => m.id === mapId)?.segment ?? "all";
-  store.set({ activeMap: mapId, traces: null });
-  if (s.session) showSegment(s.session, segment);
-}
-
-/** Another map of the same neurons, to the right of the others, for another segment. */
-export function addMap(segment: string, width: number): void {
-  const s = store.get();
-  const right = Math.max(...s.maps.map((m) => m.dx));
-  const map: MapInstance = { id: `m${Date.now().toString(36)}`, segment, dx: right + width * 1.15, dy: 0 };
-  store.set({ maps: [...s.maps, map] });
-  setActiveMap(map.id);
-}
-
-export function removeMap(mapId: string): void {
-  const s = store.get();
-  const maps = s.maps.filter((m) => m.id !== mapId);
-  if (!maps.length) return;
-  store.set({ maps });
-  if (s.activeMap === mapId) setActiveMap(maps[0]!.id);
-}
-
-export function moveMap(mapId: string, dx: number, dy: number): void {
-  store.set({ maps: store.get().maps.map((m) => (m.id === mapId ? { ...m, dx, dy } : m)) });
-}
-
-export function setLinkColor(patch: Partial<ReturnType<typeof store.get>["linkColor"]>): void {
-  const s = store.get();
-  const linkColor = { ...s.linkColor, ...patch };
-  store.set({ linkColor });
-  if (s.session && linkColor.kind !== "type" && linkColor.kind !== "strength") {
-    ensureSegLinks(s.session, linkColor.a);
-    ensureSegLinks(s.session, linkColor.b);
-  }
-}
-
-/** A workspace's panels: the default ones as it left them, then its added CCG panels. */
+/** A workspace's panels: the default ones as it left them, then its added CCG, network and module panels. */
 export const panelsFrom = (saved: SpacePanel[] | undefined): SpacePanel[] =>
-  saved?.length ? [...DEFAULT_PANELS.map((d) => saved.find((p) => p.id === d.id) ?? d), ...saved.filter((p) => p.ccg && !DEFAULT_PANELS.some((d) => d.id === p.id))] : DEFAULT_PANELS;
+  (saved?.length ? [...DEFAULT_PANELS.map((d) => saved.find((p) => p.id === d.id) ?? d), ...saved.filter((p) => (p.ccg || p.kind === "network" || added(p)) && !DEFAULT_PANELS.some((d) => d.id === p.id))] : DEFAULT_PANELS)
+    .map((p) => (p.ccg ? { ...p, ccg: { ...DEFAULT_CCG, ...p.ccg } } : p));
 
-/** Show a panel, expanded: where it last was in 2D, in front of the camera in 3D. */
+// a module's panel, its module installed or not
+const added = (p: SpacePanel) => !panelKind(p.kind) || !!panelKind(p.kind)!.size;
+
+/** Show a panel, expanded, in front of the camera. */
 export function openPanel(id: string): void {
-  patchPanel(id, { collapsed: false, closed: false, summon: store.get().view === "3d" });
+  patchPanel(id, { collapsed: false, closed: false, summon: true });
 }
 
 /** Show a panel at a place in 3D, as a CCG card's double-click does. */
 export const openPanelAt = (id: string, pose: Pose): void => patchPanel(id, { collapsed: false, closed: false, pose });
-
-/** A panel the viewer moved or resized in 2D stops following the maps. */
-export const updatePanel = (id: string, patch: Partial<SpacePanel>): void => patchPanel(id, { auto: false, ...patch });
 
 export function setPanelCcg(id: string, patch: Partial<CcgOptions>): void {
   if (id === "ccg") return setCcgOptions(patch);
   patchPanel(id, { ccg: { ...panelCcg(store.get(), id), ...patch } });
 }
 
+const newId = (prefix: string) => `${prefix}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+
 /** Another CCG panel, starting as a copy of *from*'s options, in front of the camera. */
-export function addCcgPanel(from = "ccg"): void {
+export function addCcgPanel(from = "ccg"): string {
   const s = store.get();
   const src = s.panels.find((p) => p.id === from)!;
-  const id = `ccg-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
-  const panel: SpacePanel = { ...src, id, closed: false, collapsed: false, ccg: panelCcg(s, from), pose: undefined, summon: s.view === "3d" };
+  const panel: SpacePanel = { ...src, id: newId("ccg-"), closed: false, collapsed: false, ccg: panelCcg(s, from), pose: undefined, summon: true };
   store.set({ panels: [...s.panels, panel] });
+  return panel.id;
 }
 
-/** Close a panel: an added CCG panel goes; either way its cables go, so the grids it configured fall back to the defaults. */
+/** Another panel of a module's *kind*, in front of the camera. */
+export function addPanel(kind: string): string {
+  const [w, h] = panelKind(kind)!.size!;
+  const id = newId(`${kind}-`);
+  store.set({ panels: [...store.get().panels, { id, kind, w, h, summon: true }] });
+  return id;
+}
+
+/** Bring a grid's CCG config panel in front of the camera, a new one cabled to it if it has none. */
+export function showGridConfig(grid: string): void {
+  const had = gridConfig(store.get(), grid);
+  if (had) return openPanel(had);
+  const panel = addCcgPanel();
+  store.set({ wires: [...store.get().wires, { from: `panel:${panel}`, to: `grid:${grid}` }] });
+}
+
+/** Close a panel: an added one goes; either way its cables go, so what it configured falls back to the defaults. */
 export function closePanel(id: string): void {
   dropPort(`panel:${id}`);
   if (DEFAULT_PANELS.some((d) => d.id === id)) return patchPanel(id, { closed: true });
@@ -231,114 +177,86 @@ export function patchPanel(id: string, patch: Partial<SpacePanel>): void {
 }
 
 export function resetPanels(): void {
-  store.set({ panels: DEFAULT_PANELS });
+  const kept = store.get().panels.filter((p) => p.kind === "network" || added(p));
+  store.set({ panels: [...DEFAULT_PANELS, ...kept.map((p) => ({ ...p, pose: undefined, closed: false }))] });
 }
 
-function mergeFits(progress: FitProgress): void {
-  const byKey = new Map(progress.fits.map((f) => [linkKey(f.ref, f.tgt), f]));
-  // only the links a fit landed on change: every other link, and the list when none did, keeps its identity
-  const links = byKey.size ? store.get().links.map((l) => (byKey.has(linkKey(l.ref, l.tgt)) ? { ...l, fit: byKey.get(linkKey(l.ref, l.tgt))! } : l)) : store.get().links;
-  store.set({ links, fitProgress: { done: progress.done, total: progress.total, running: progress.running } });
+/** A new network, empty until something is cabled into it, with its config panel cabled to it: in front of the camera
+ * when *summon*, else right of the others. */
+export function addNetwork(config: NetConfig = DEFAULT_NET, summon = false): string {
+  const s = store.get();
+  const id = newId("n");
+  const right = s.networks.length ? Math.max(...s.networks.map((n) => n.p[0])) + 30 : 0;
+  setNetworks([...s.networks, { id, p: [right, 0, 0], config, summon }]);
+  newNetConfig(id);
+  return id;
 }
 
-function pollFits(progress: FitProgress): void {
-  window.clearTimeout(fitTimer);
-  mergeFits(progress);
-  const session = store.get().session;
-  if (!progress.running || !session) return;
-  fitTimer = window.setTimeout(async () => {
-    if (store.get().session === session) pollFits(await api.fits(session, store.get().fitProgress?.done ?? 0));
-  }, 4000);
+/** A new config panel cabled to network *net*. */
+function newNetConfig(net: string): string {
+  const panel = newId("net-");
+  store.set({ panels: [...store.get().panels, { id: panel, kind: "network", w: 420, h: 520 }], wires: [...store.get().wires, { from: `panel:${panel}`, to: `net:${net}` }] });
+  return panel;
 }
 
-export function animateTo(target: Point[]): void {
-  const from = store.get().positions;
-  const start = performance.now();
-  const id = ++animation;
-  const step = (now: number) => {
-    if (id !== animation) return;
-    const t = Math.min((now - start) / 450, 1);
-    store.set({ positions: lerpPoints(from, target, t) });
-    if (t < 1) requestAnimationFrame(step);
-  };
-  requestAnimationFrame(step);
+/** Bring a network's config panel in front of the camera, a new one if it has none. */
+export const showNetConfig = (net: string) => openPanel(netConfig(store.get(), net) ?? newNetConfig(net));
+
+/** Show one session's layer of a network alone; that session again shows them all. */
+export const soloLayer = (net: string, session: string) => setNetworks(store.get().networks.map((n) => (n.id === net ? { ...n, solo: n.solo === session ? undefined : session } : n)));
+
+/** Where a network's centre sits, and its turn; a pose without one keeps the turn it had. */
+export const moveNetwork = (id: string, p: [number, number, number], q?: Quat) => setNetworks(store.get().networks.map((n) => (n.id === id ? { ...n, p, q: q ?? n.q } : n)));
+
+export const resizeNetwork = (id: string, size: number) => setNetworks(store.get().networks.map((n) => (n.id === id ? { ...n, s: size } : n)));
+
+/** A network goes with its config panel and its cables. */
+export function removeNetwork(id: string): void {
+  const panel = netConfig(store.get(), id);
+  setNetworks(store.get().networks.filter((n) => n.id !== id));
+  dropPort(`net:${id}`);
+  if (panel) closePanel(panel);
 }
 
-export async function setLayout(kind: LayoutKind, axes = store.get().axes): Promise<void> {
-  const { session, neurons, links, shanks, spacing } = store.get();
-  if (!session) return;
-  store.set({ layout: kind, axes });
-  if (kind === "embedding" && store.get().view === "3d" && !store.get().embedding3) loadEmbedding3(session);
-  if (kind === "physical") return animateTo(physicalLayout(neurons, shanks, spacing));
-  if (kind === "axes") return animateTo(axesLayout(neurons, links, axes.x, axes.y, spacing));
-  store.set({ busy: kind === "embedding" ? "Computing embedding…" : null });
-  try {
-    const { xy } = await api.layout(session, kind);
-    store.set({ busy: null });
-    if (kind === "embedding" && xy) animateTo(normalize(toPoints(xy), 1300));
-    if (kind === "manual" && xy && xy.length === neurons.length) animateTo(toPoints(xy));
-  } catch (error) {
-    fail(error);
+export const setNetworks = (networks: Network[]) => store.set({ networks });
+
+/** Change a network's config; what the new one shows loads as it is drawn. */
+export function setNetConfig(id: string, patch: Partial<NetConfig>): void {
+  const net = store.get().networks.find((n) => n.id === id)!;
+  const config = { ...net.config, ...patch };
+  setNetworks(store.get().networks.map((n) => (n.id === id ? { ...n, config } : n)));
+  if (config.layout === "embedding" && patch.layout) for (const session of netSessions(id)) void loadEmbedding3(session);
+  if (config.linkColor.kind === "change" || config.linkColor.kind === "onoff") {
+    for (const session of netSessions(id)) for (const seg of [config.linkColor.a, config.linkColor.b]) ensureSegLinks(session, seg);
   }
 }
 
-let manualTimer = 0;
+/** The sessions a network's pairs span, in their input order. */
+export const netSessions = (id: string): string[] => [...new Set((netKeys(id) ?? []).map((k) => k.split("|")[0]!))];
 
-/** Move neurons by hand: the layout becomes manual, saved once the moves settle. */
-export function moveNeurons(moves: Map<number, Point>): void {
-  const positions = store.get().positions.map((p, i) => moves.get(i) ?? p);
-  store.set({ positions, layout: "manual" });
-  window.clearTimeout(manualTimer);
-  manualTimer = window.setTimeout(() => {
-    const { session, positions: now } = store.get();
-    if (session) api.saveManual(session, now.map((p) => [p.x, p.y])).catch(fail);
-  }, 800);
-}
-
-export async function setView(view: "2d" | "3d"): Promise<void> {
-  store.set({ view });
-  const { session, layout, embedding3 } = store.get();
-  if (view === "3d" && layout === "embedding" && !embedding3 && session) await loadEmbedding3(session);
-}
-
-async function loadEmbedding3(session: string): Promise<void> {
-  store.set({ busy: "Computing 3D embedding…" });
-  try {
-    const { xy } = await api.embedding3(session);
-    if (store.get().session === session) store.set({ embedding3: xy.map(([x, y, z]) => ({ x, y, z })), busy: null });
-  } catch (error) {
-    fail(error);
-  }
-}
-
-/** Fan neurons further apart (or closer) in the layouts that place them by rule. */
-export function setSpacing(spacing: number): void {
-  store.set({ spacing });
-  const { layout } = store.get();
-  if (layout === "physical" || layout === "axes") setLayout(layout);
-}
-
-/** A pair focused in the network: CCG panels show it again rather than what a grid last showed them. */
-export function focusPair(ref: number, tgt: number): void {
-  store.set({ focus: { kind: "pair", ref, tgt }, panels: store.get().panels.map((p) => (p.pair ? { ...p, pair: null } : p)) });
+/** A pair focused in a network: CCG panels show it again rather than what a grid last showed them. */
+export function focusPair(session: string, ref: number, tgt: number, net?: string): void {
+  store.set({ focus: { kind: "pair", session, ref, tgt, net }, panels: store.get().panels.map((p) => (p.pair ? { ...p, pair: null } : p)) });
 }
 
 /** A click on a neuron: it takes the focus; in minesweeper mode it also opens (or closes again) its neighbourhood. */
-export function clickNeuron(idx: number): void {
+export function clickNeuron(session: string, idx: number, net?: string): void {
   const { sweep } = store.get();
   if (sweep.on) {
     const open = new Set(sweep.open);
-    if (!open.delete(idx)) open.add(idx);
+    const key = `${session}|${idx}`;
+    if (!open.delete(key)) open.add(key);
     store.set({ sweep: { ...sweep, open } });
   }
-  focusNeuron(idx);
+  focusNeuron(session, idx, net);
 }
 
-export function focusNeuron(idx: number): void {
-  store.set({ focus: { kind: "neuron", idx } });
+export function focusNeuron(session: string, idx: number, net?: string): void {
+  store.set({ focus: { kind: "neuron", session, idx, net } });
 }
 
-export function select(neurons: Set<number>, links: Set<string>, add: boolean): void {
+/** Neurons "session|idx" and pairs "session|ref|tgt" into the selection, or as it. */
+export function select(neurons: Set<string>, links: Set<string>, add: boolean): void {
   const current = store.get().selection;
   store.set({
     selection: add
@@ -351,59 +269,32 @@ export function clearSelection(): void {
   store.set({ selection: { neurons: new Set(), links: new Set() } });
 }
 
-let areaTimer = 0;
+let lastSave = "";
 
-function setAreas(areas: Area[]): void {
-  store.set({ areas });
-  window.clearTimeout(areaTimer);
-  areaTimer = window.setTimeout(() => {
-    const { session, areas: now } = store.get();
-    if (session) api.saveAreas(session, now).catch(fail);
-  }, 600);
-}
-
-export function addArea(name: string, center: Point, size: { w: number; h: number }): void {
-  const area: Area = { id: Math.random().toString(36).slice(2, 10), name, x: center.x, y: center.y, ...size };
-  setAreas([...store.get().areas, area]);
-}
-
-export function updateArea(id: string, patch: Partial<Area>): void {
-  setAreas(store.get().areas.map((a) => (a.id === id ? { ...a, ...patch } : a)));
-}
-
-export function removeArea(id: string): void {
-  setAreas(store.get().areas.filter((a) => a.id !== id));
-}
-
-export function areaMembers(area: Area): Set<number> {
-  const out = new Set<number>();
-  store.get().positions.forEach((p, i) => inArea(p, area) && out.add(i));
-  return out;
-}
-
-/** Tag what an area holds: its neurons, or the shown pairs with both ends inside it. */
-export function tagArea(area: Area, kind: "pair" | "neuron", shown: Link[]): Promise<void> {
-  const inside = areaMembers(area);
-  return tagMembers(kind, area.name, "add", kind === "neuron" ? inside : new Set(), new Set(linksAmong(shown, inside).map((l) => linkKey(l.ref, l.tgt))));
-}
-
-/** A neuron dropped into areas joins their tags. */
-export function dropNeuron(idx: number): Promise<void> {
-  const p = store.get().positions[idx];
-  const hits = store.get().areas.filter((a) => p && inArea(p, a));
-  return hits.reduce((done, a) => done.then(() => tagMembers("neuron", a.name, "add", new Set([idx]), new Set())), Promise.resolve());
-}
-
-/** Edits stay on the server, unwritten, until this runs (the save button or ⌘S). */
+/** Edits stay on the server, unwritten, until this runs (the save button or ⌘S): into latest or a named snapshot. */
 export async function saveEdits(): Promise<void> {
+  const name = window.prompt("save the edits to \"latest\" or a named snapshot (not a date alone)", lastSave)?.trim();
+  if (!name) return;
   store.set({ busy: "Saving…" });
   try {
-    store.set({ ...(await api.save()), busy: null, toast: { text: "Saved." } });
-    const { session } = store.get();
-    if (!session) return;
-    const { links } = await api.session(session);
-    const fits = new Map(store.get().links.map((l) => [linkKey(l.ref, l.tgt), l.fit]));
-    store.set({ links: indexed(links).map((l) => ({ ...l, fit: fits.get(linkKey(l.ref, l.tgt)) ?? l.fit })) });
+    store.set({ ...(await api.save(name)), busy: null, toast: { text: `Saved as "${name}".` } });
+    lastSave = name;
+    for (const session of Object.keys(store.get().data)) takeSession(session, (await api.session(session)).links);
+  } catch (error) {
+    fail(error);
+  }
+}
+
+/** A named snapshot in place of latest, in memory only: the view reloads as "reload from disk" does. */
+export async function openSnapshot(name: string): Promise<void> {
+  const { unsaved } = store.get();
+  if (unsaved && !window.confirm(`${unsaved} unsaved edit(s). Discard them and open version "${name}"?`)) return;
+  store.set({ busy: `Opening version ${name}…`, error: null });
+  try {
+    await api.openSnapshot(name, unsaved > 0);
+    lastSave = name;
+    await afterOpen(store.get().project!, savedPlace());
+    store.set({ toast: { text: `Opened version "${name}". Latest on disk is unchanged.` } });
   } catch (error) {
     fail(error);
   }
@@ -411,7 +302,7 @@ export async function saveEdits(): Promise<void> {
 
 export const countUnsaved = () => api.unsaved().then(({ unsaved }) => store.set({ unsaved }), fail);
 
-/** Pairs by session: a grid's cells span sessions, the open session's own lists do not. */
+/** Pairs by session. */
 export type SessionPairs = Map<string, [number, number][]>;
 type PairState = "sel" | "unsel" | "del";
 
@@ -419,32 +310,26 @@ type PairState = "sel" | "unsel" | "del";
 let edits = Promise.resolve(true);
 const queued = (write: () => Promise<boolean>) => (edits = edits.then(write));
 
-const linksOf = (session: string): Link[] => (session === store.get().session ? store.get().links : store.get().stack[session]?.links ?? []);
+const linksOf = (session: string): Link[] => store.get().data[session]?.links ?? [];
 
-/** A session's links (and neurons) as the server now has them: the open session's lists, its stack layer, or both. */
+/** A session's links (and neurons) as the server now has them; the fits already landed stay. */
 function takeSession(session: string, links: Link[], neurons?: Neuron[]): void {
-  const s = store.get();
   const fits = new Map(linksOf(session).map((l) => [linkKey(l.ref, l.tgt), l.fit]));
-  const merged: Link[] = indexed(links).map((l) => ({ ...l, fit: fits.get(linkKey(l.ref, l.tgt)) ?? l.fit }));
-  const layer = s.stack[session];
-  store.set({
-    ...(session === s.session ? { links: merged, ...(neurons ? { neurons } : {}) } : {}),
-    ...(layer ? { stack: { ...s.stack, [session]: { ...layer, links: merged, ...(neurons ? { neurons } : {}) } } } : {}),
-  });
+  patchSession(session, { links: indexed(links).map((l) => ({ ...l, fit: fits.get(linkKey(l.ref, l.tgt)) ?? l.fit })), ...(neurons ? { neurons } : {}) });
 }
 
-/** Tag (or untag) the selected pairs or neurons. */
+/** Tag (or untag) the selected pairs or neurons, of whatever sessions. */
 export function tagSelection(kind: "pair" | "neuron", group: string, op: "add" | "remove"): Promise<void> {
-  const { selection } = store.get();
-  return tagMembers(kind, group, op, selection.neurons, selection.links);
-}
-
-/** Tag (or untag) pairs or neurons of the open session that still need it. */
-function tagMembers(kind: "pair" | "neuron", group: string, op: "add" | "remove", neuronSet: Set<number>, linkSet: Set<string>): Promise<void> {
-  const { session, neurons } = store.get();
-  if (kind === "pair") return tagPairs(new Map([[session!, linksOf(session!).filter((l) => linkSet.has(linkKey(l.ref, l.tgt))).map((l) => [l.ref, l.tgt])]]), group, op);
+  const { selection, data } = store.get();
+  if (kind === "pair") return tagPairs(keyedPairs(selection.links), group, op);
   const name = group.trim();
-  return editTags("neuron", name, op, new Map([[session!, neurons.filter((n) => neuronSet.has(n.idx) && n.groups.includes(name) === (op === "remove")).map((n) => n.id)]]));
+  const ids = new Map<string, number[]>();
+  for (const key of selection.neurons) {
+    const [session, idx] = [key.slice(0, key.lastIndexOf("|")), Number(key.slice(key.lastIndexOf("|") + 1))];
+    const n = data[session]?.neurons[idx];
+    if (n && n.groups.includes(name) === (op === "remove")) ids.set(session, [...(ids.get(session) ?? []), n.id]);
+  }
+  return editTags("neuron", name, op, ids);
 }
 
 /** Tag (or untag) pairs of any session that still need it. */
@@ -483,8 +368,8 @@ async function editTags(kind: "pair" | "neuron", name: string, op: "add" | "remo
   store.set({ toast: { text: `${op === "add" ? "Tagged" : "Untagged"} ${n} ${kind === "pair" ? "pairs" : "neurons"} "${name}".`, undo } });
 }
 
-/** Move pairs to selected, unselected or deleted, as the Qt lists do. */
-export const setPairState = (pairs: [number, number][], state: PairState) => movePairs(new Map([[store.get().session!, pairs]]), state);
+/** Move pairs of one session to selected, unselected or deleted, as the Qt lists do. */
+export const setPairState = (session: string, pairs: [number, number][], state: PairState) => movePairs(new Map([[session, pairs]]), state);
 
 export async function movePairs(pairs: SessionPairs, state: PairState): Promise<void> {
   const before = new Map([...pairs.keys()].map((session) => [session, new Map(linksOf(session).map((l) => [linkKey(l.ref, l.tgt), l.state]))]));
@@ -519,75 +404,88 @@ async function writePairState(session: string, pairs: [number, number][], state:
   }
 }
 
+/** Picked pairs the screen didn't pass onto their session's pointers, saved at once: they join the available pairs. */
+export const admitPairs = (pairs: SessionPairs) => queued(async () => {
+  store.set({ error: null });
+  try {
+    for (const [session, ps] of pairs) {
+      const known = new Set(linksOf(session).map((l) => linkKey(l.ref, l.tgt)));
+      const bare = ps.filter(([r, t]) => !known.has(linkKey(r, t)));
+      if (!bare.length) continue;
+      const { links } = await api.admit(session, bare);
+      forgetTraces(session);
+      takeSession(session, links);
+    }
+    return true;
+  } catch (error) {
+    fail(error);
+    return false;
+  }
+});
+
 /** What a hotkey acts on: the grid's picked cells, else the selected pairs, else the focused one. */
 export function targetPairs(): SessionPairs {
   const s = store.get();
   if (s.cells.size) return keyedPairs(s.cells);
-  const out: SessionPairs = new Map();
-  const keys = s.selection.links.size ? s.selection.links : s.focus?.kind === "pair" ? new Set([linkKey(s.focus.ref, s.focus.tgt)]) : null;
-  if (keys) out.set(s.session!, s.links.filter((l) => keys.has(linkKey(l.ref, l.tgt))).map((l) => [l.ref, l.tgt]));
-  return out;
+  if (s.selection.links.size) return keyedPairs(s.selection.links);
+  return s.focus?.kind === "pair" ? keyedPairs([pairKey(s.focus.session, s.focus.ref, s.focus.tgt)]) : new Map();
 }
 
 /** `session|ref|tgt` keys, by session. */
 export function keyedPairs(keys: Iterable<string>): SessionPairs {
   const out: SessionPairs = new Map();
   for (const key of keys) {
-    const [session, r, t] = key.split("|") as [string, string, string];
-    out.set(session, [...(out.get(session) ?? []), [Number(r), Number(t)]]);
+    const [session, r, t] = splitPair(key);
+    out.set(session, [...(out.get(session) ?? []), [r, t]]);
   }
   return out;
 }
 
-/** A group hotkey, as in the Qt GUI: tag the target pairs, or untag them when all are already in. */
-export function toggleGroup(group: string, pairs = targetPairs()): Promise<void> {
+/** Tag every target pair (those already in keep it), or untag them all; a group hotkey tags. */
+export function tagTargets(group: string, op: "add" | "remove" = "add", pairs = targetPairs()): Promise<void> {
   if (!pairs.size) {
     store.set({ toast: { text: "Focus or select a pair first, then press a group's hotkey." } });
     return Promise.resolve();
   }
-  const all = [...pairs].every(([session, ps]) => {
-    const groups = new Map(linksOf(session).map((l) => [linkKey(l.ref, l.tgt), l.groups]));
-    return ps.every(([r, t]) => groups.get(linkKey(r, t))?.includes(group));
+  return tagPairs(pairs, group, op);
+}
+
+/** The network the arrow keys step through: the focus's own, else the one cabled to the pair list, else the first. */
+export function stepNet(): string | undefined {
+  const s = store.get();
+  return s.focus?.net ?? panelNet(s, "pairs") ?? s.networks[0]?.id;
+}
+
+/** A network's pairs as links, in the pair list's order. */
+export function netList(net: string | null | undefined): { session: string; link: Link }[] {
+  const s = store.get();
+  if (!net) return [];
+  const bySession = new Map<string, Set<string>>();
+  for (const k of netKeys(net) ?? []) {
+    const [session, r, t] = splitPair(k);
+    bySession.set(session, (bySession.get(session) ?? new Set()).add(linkKey(r, t)));
+  }
+  return [...bySession].flatMap(([session, keys]) => {
+    const d = s.data[session];
+    return d ? orderedPairs(d.links.filter((l) => keys.has(linkKey(l.ref, l.tgt))), d.neurons, s.pairOrder).map((link) => ({ session, link })) : [];
   });
-  return tagPairs(pairs, group, all ? "remove" : "add");
 }
 
 /** Focus the next (or previous) pair in the pair list's order. */
 export function stepFocus(step: number): void {
   const s = store.get();
-  const list = orderedPairs(visibleLinks(s.links, s.filters, s.neurons), s.neurons, s.pairOrder);
-  const next = stepPair(list, s.focus?.kind === "pair" ? s.focus : null, step);
-  if (next) focusPair(next.ref, next.tgt);
+  const net = stepNet();
+  const list = netList(net);
+  const focus = s.focus?.kind === "pair" ? s.focus : null;
+  const at = focus ? list.findIndex((x) => x.session === focus.session && x.link.ref === focus.ref && x.link.tgt === focus.tgt) : -1;
+  const next = stepPair(list.map((x) => x.link), at >= 0 ? list[at]!.link : null, step);
+  const hit = next && list.find((x) => x.link === next);
+  if (hit) focusPair(hit.session, hit.link.ref, hit.link.tgt, net);
 }
-
-/** Another copy of the network, showing *segment*, in the first free place right of the open one: strays far away do not push it out. */
-export function addNetwork(segment: string, center: [number, number, number], extent: number): string {
-  const s = store.get();
-  const at = (k: number): [number, number, number] => [center[0] + s.mainAt[0] + k * extent * 3, center[1] + s.mainAt[1], center[2] + s.mainAt[2]];
-  let k = 1;
-  while (s.networks.some((n) => Math.hypot(n.p[0] - at(k)[0], n.p[1] - at(k)[1], n.p[2] - at(k)[2]) < extent)) k++;
-  const id = `n${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
-  setNetworks([...s.networks, { id, segment, p: at(k) }]);
-  if (s.session) ensureSegLinks(s.session, segment);
-  return id;
-}
-
-export const moveNetwork = (id: string, p: [number, number, number]) => (id === "main" ? store.set({ mainAt: p }) : setNetworks(store.get().networks.map((n) => (n.id === id ? { ...n, p } : n))));
-
-export const resizeNetwork = (id: string, size: number) => setNetworks(store.get().networks.map((n) => (n.id === id ? { ...n, s: size } : n)));
-
-export function removeNetwork(id: string): void {
-  setNetworks(store.get().networks.filter((n) => n.id !== id));
-  dropPort(`net:${id}`);
-}
-
-export const setNetworks = (networks: NetworkCopy[]) => store.set({ networks });
-
-export const setMainHidden = (mainHidden: boolean) => store.set({ mainHidden });
-
 
 /** What Esc unlights: the focused pair, picked cards, open sweep rows and the stats pick. */
 export function clearHighlight(): void {
-  store.set({ focus: null, cells: new Set(), sweep: { ...store.get().sweep, open: new Set() } });
+  const s = store.get();
+  store.set({ focus: null, cells: new Set(), sweep: { ...s.sweep, open: new Set() }, selection: { neurons: new Set(), links: new Set() }, networks: s.networks.map(({ solo: _, ...n }) => n) });
   clearPick();
 }

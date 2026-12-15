@@ -51,6 +51,9 @@ def _session(p, session: str, cfg: Pick, rules: list) -> list:
         if all(_inside(l['strength'], r) if r.field == 'strength' else _inside(cs[r.segment][i], r) if r.field == 'cs'
                else _rate_ok(rates[r.segment], ref, tgt, r) for r in cfg.ranges):
             out.append(f'{session}|{ref}|{tgt}')
+    if 'unscr' in cfg.states:   # bare CCGs: no rule values or strength to filter them on
+        out += [f'{session}|{r}|{t}' for k in views.session_keys(p.cd, session) if not cfg.conn_types or k.type_label() in cfg.conn_types
+                for r, t in views.unscreened_pairs(p.cd, k)]
     return out
 
 

@@ -3,8 +3,7 @@ import { useState, type RefObject } from "react";
 import { Quaternion, Vector3 } from "three";
 import type { Board } from "../../core/stats";
 import type { CadHandle } from "./CadControls";
-import { store } from "../../core/store";
-import { sceneFrame } from "../../statsActions";
+import type { SceneFrame } from "./network/NetworkObject";
 
 const VIEWS: [string, Vector3, Vector3, string][] = [
   ["front", new Vector3(0, 0, 1), new Vector3(0, 1, 0), "look at the x–y plane from the front"],
@@ -20,7 +19,7 @@ export function lookAtBoard(controls: CadHandle, board: Board, size: number): vo
   controls.look(new Vector3(...board.pose.p), new Vector3(0, 0, 1).applyQuaternion(q), new Vector3(0, 1, 0).applyQuaternion(q), size);
 }
 
-export function ViewButtons({ controls }: { controls: RefObject<CadHandle | null> }) {
+export function ViewButtons({ controls, frame }: { controls: RefObject<CadHandle | null>; frame: SceneFrame }) {
   const [at, setAt] = useState<{ x: number; y: number } | null>(() => {
     try {
       return JSON.parse(window.localStorage.getItem(KEY) ?? "null");
@@ -53,10 +52,7 @@ export function ViewButtons({ controls }: { controls: RefObject<CadHandle | null
       {VIEWS.map(([name, dir, up, tip]) => (
         <button key={name} title={tip} onClick={() => controls.current?.view(dir, up)}>{name}</button>
       ))}
-      <button title="the standard view: straight onto the open session's network, from the front, at its size" onClick={() => {
-        const { center, extent } = sceneFrame();
-        controls.current?.look(new Vector3(...center).add(new Vector3(...store.get().mainAt)), new Vector3(0, 0, 1), new Vector3(0, 1, 0), extent * 2);
-      }}>home</button>
+      <button title="the standard view: straight onto the first network, from the front, at its size" onClick={() => controls.current?.look(frame.center, new Vector3(0, 0, 1), new Vector3(0, 1, 0), frame.extent * 2)}>home</button>
     </div>
   );
 }

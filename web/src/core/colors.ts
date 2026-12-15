@@ -1,5 +1,6 @@
-// Colour modes for neurons and links, shared by the 2D and 3D views and the legend. Pure: no React, no drawing.
-import type { LinkColor, MapInstance, State } from "./store";
+// Colour modes for neurons and links, shared by every network and the legend. Pure: no React, no drawing.
+import type { SessionData } from "./session";
+import type { LinkColor, NetConfig, State } from "./store";
 import type { Link, SegLinks } from "./types";
 
 export const TYPE_COLORS: Record<string, string> = {
@@ -44,6 +45,11 @@ export function paletteColor(name: string): string {
   return GROUP_PALETTE[h % GROUP_PALETTE.length]!;
 }
 
+const MPL_CYCLE = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#7f7f7f", "#bcbd22", "#17becf"];
+
+/** A grid curve's default colour: matplotlib's cycle, in the grid's segment order. */
+export const segCurveColor = (segments: string[], seg: string) => MPL_CYCLE[Math.max(0, segments.indexOf(seg)) % MPL_CYCLE.length]!;
+
 const SEQUENTIAL = ["#440154", "#3b528b", "#21918c", "#5ec962", "#fde725"];
 const DIVERGING = ["#2166ac", "#67a9cf", "#e8e8e8", "#ef8a62", "#b2182b"];
 export const MISSING = "#8a8f98";
@@ -80,26 +86,26 @@ function quantileRange(values: (number | null)[], log: boolean): [number, number
   return [xs[Math.floor(xs.length * 0.02)]!, xs[Math.floor(xs.length * 0.98)] ?? xs[xs.length - 1]!];
 }
 
-/** Each neuron's colour and the legend for the mode `s.neuronColor`. */
-export function neuronColors(s: State): { colors: string[]; legend: Legend } {
-  const mode = s.neuronColor;
-  const v = s.neuronValues;
-  const n = s.neurons.length;
+/** Each neuron's colour and the legend for a network's neuron colour mode. */
+export function neuronColors(mode: string, d: SessionData): { colors: string[]; legend: Legend } {
+  const v = d.neuronValues;
+  const neurons = d.neurons;
+  const n = neurons.length;
   const area = (): { colors: string[]; legend: Legend } => ({
-    colors: s.neurons.map((x) => areaColor(x.area)),
-    legend: { kind: "categories", title: "region", entries: [...new Set(s.neurons.map((x) => x.area))].map((a) => [a, areaColor(a)]) },
+    colors: neurons.map((x) => areaColor(x.area)),
+    legend: { kind: "categories", title: "region", entries: [...new Set(neurons.map((x) => x.area))].map((a) => [a, areaColor(a)]) },
   });
   if (mode === "random") {
     // pyramidal neighbours in id order get far-apart warm entries (a multiplicative hash spreads them); interneurons take cold hues in turn
     let nInt = 0;
     return {
-      colors: s.neurons.map((x) => (x.type === "pyr" ? WARM[(Math.imul(x.idx + 1, 2654435761) >>> 0) % WARM.length]! : COLD[nInt++ % COLD.length]!)),
+      colors: neurons.map((x) => (x.type === "pyr" ? WARM[(Math.imul(x.idx + 1, 2654435761) >>> 0) % WARM.length]! : COLD[nInt++ % COLD.length]!)),
       legend: { kind: "categories", title: "per neuron", entries: [["pyr: warm", WARM[0]!], ["int: cold", COLD[0]!]] },
     };
   }
   if (mode === "type") {
     return {
-      colors: s.neurons.map((x) => neuronTypeColor(x.type)),
+      colors: neurons.map((x) => neuronTypeColor(x.type)),
       legend: { kind: "categories", title: "type", entries: [["pyr", NEURON_TYPE_COLORS.pyr!], ["int", NEURON_TYPE_COLORS.int!]] },
     };
   }
@@ -118,7 +124,7 @@ export function neuronColors(s: State): { colors: string[]; legend: Legend } {
     const [a = "", b = ""] = arg.split("/");
     const ra = v.rates[a];
     const rb = v.rates[b];
-    const logRatio = s.neurons.map((_, i) => (ra && rb && finite(ra[i]) && finite(rb[i]) && rb[i]! > 0 && ra[i]! > 0 ? Math.log2(ra[i]! / rb[i]!) : null));
+    const logRatio = neurons.map((_, i) => (ra && rb && finite(ra[i]) && finite(rb[i]) && rb[i]! > 0 && ra[i]! > 0 ? Math.log2(ra[i]! / rb[i]!) : null));
     const span = Math.max(1, ...logRatio.filter(finite).map(Math.abs).sort((x, y) => x - y).slice(-Math.ceil(n * 0.05)));
     return {
       colors: logRatio.map((x) => (finite(x) ? diverging(x / span) : MISSING)),
@@ -148,14 +154,18 @@ export function neuronColors(s: State): { colors: string[]; legend: Legend } {
 
 // ── links ──────────────────────────────────────────────────────────────
 
-export type LinkStyle = { color: string; color2?: string; alpha: number; width: number; dashed: boolean };
+export type LinkStyle = { color: string; color2?: string; parts?: string[]; alpha: number; width: number; dashed: boolean };   // parts: equal stretches, ref to tgt
+
+/** An input's link colour: its own pick, else a hue from its port, so inputs start apart. */
+export const inputColor = (cfg: NetConfig, port: string): string =>
+  cfg.inputColors?.[port] ?? hsl([...port].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7) * 137.508, 80, 52);
 
 // one colour pass per neuron colouring, not per link
-let endColors: { key: unknown[]; colors: string[] } | null = null;
-function neuronColorsOf(s: State): string[] {
-  const key = [s.neurons, s.neuronColor, s.neuronValues];
-  if (!endColors || endColors.key.some((k, i) => k !== key[i])) endColors = { key, colors: neuronColors(s).colors };
-  return endColors.colors;
+const endColors = new WeakMap<SessionData, Map<string, string[]>>();
+function neuronColorsOf(mode: string, d: SessionData): string[] {
+  const byMode = endColors.get(d) ?? endColors.set(d, new Map()).get(d)!;
+  if (!byMode.has(mode)) byMode.set(mode, neuronColors(mode, d).colors);
+  return byMode.get(mode)!;
 }
 
 const scales = new WeakMap<SegLinks, number>();
@@ -170,11 +180,11 @@ function scaleOf(seg: SegLinks): number {
 }
 
 /** Strength (in the chosen measure, scaled so 1 is strong) and on/off of a link in a segment; the session-wide excess stands in until the segment is loaded. */
-export function inSegment(s: State, link: Link, segment: string): { strength: number; on: boolean | null; raw: number } {
-  const seg = s.segLinks[segment];
+export function inSegment(cfg: NetConfig, d: SessionData, link: Link, segment: string): { strength: number; on: boolean | null; raw: number } {
+  const seg = d.segLinks[segment];
   if (!seg) return { strength: link.strength / 12, on: null, raw: link.strength };
   const on = seg.on[link.i] ?? null;
-  if (s.encoding.measure === "cs") {
+  if (cfg.encoding.measure === "cs") {
     const raw = seg.cs[link.i] ?? 0;
     return { strength: (link.ei === "I" ? -raw : raw) / scaleOf(seg), on, raw };
   }
@@ -184,55 +194,60 @@ export function inSegment(s: State, link: Link, segment: string): { strength: nu
 
 const widthOf = (strength: number) => Math.min(Math.max(strength, 0), 1);
 
-/** How one map draws one link under the link colour mode and the chosen encodings. */
-export function linkStyle(s: State, map: MapInstance, link: Link): LinkStyle {
-  const style = colouredStyle(s, map, link);
-  const here = inSegment(s, link, map.segment);
-  const dash = s.encoding.dash;
+/** How a network draws one of its links in *segment*, under its colour mode and encodings. */
+/** `inputs`: the colours of the network inputs holding the link. */
+export function linkStyle(s: State, cfg: NetConfig, d: SessionData, segment: string, link: Link, inputs: string[] = []): LinkStyle {
+  const style = colouredStyle(s, cfg, d, segment, link, inputs);
+  const here = inSegment(cfg, d, link, segment);
+  const dash = cfg.encoding.dash;
   const dashed = dash === "uncertain" ? Boolean(link.fit?.fitted && !link.fit.confident) : dash === "off" ? here.on === false : dash === "unselected" ? link.state !== "sel" : false;
-  return { ...style, alpha: style.alpha * s.linkAlpha, dashed, width: s.encoding.width === "constant" ? 0.35 : style.width };
+  return { ...style, alpha: style.alpha * cfg.linkAlpha, dashed, width: cfg.encoding.width === "constant" ? 0.35 : style.width };
 }
 
-function colouredStyle(s: State, map: MapInstance, link: Link): LinkStyle {
-  const mode: LinkColor = s.linkColor;
-  const here = inSegment(s, link, map.segment);
+function colouredStyle(s: State, cfg: NetConfig, d: SessionData, segment: string, link: Link, inputs: string[]): LinkStyle {
+  const mode: LinkColor = cfg.linkColor;
+  const here = inSegment(cfg, d, link, segment);
   const dashed = false;
   const off = here.on === false;
   if (mode.kind === "strength") {
     return { color: sequential(widthOf(here.strength)), alpha: off ? 0.25 : 0.95, width: widthOf(here.strength), dashed };
   }
   if (mode.kind === "change") {
-    const a = inSegment(s, link, mode.a).strength;
-    const b = inSegment(s, link, mode.b).strength;
-    const d = (b - a) / Math.max(Math.abs(a), Math.abs(b), 0.25);
-    return { color: diverging(d), alpha: 0.95, width: widthOf(Math.max(a, b)), dashed };
+    const a = inSegment(cfg, d, link, mode.a).strength;
+    const b = inSegment(cfg, d, link, mode.b).strength;
+    const diff = (b - a) / Math.max(Math.abs(a), Math.abs(b), 0.25);
+    return { color: diverging(diff), alpha: 0.95, width: widthOf(Math.max(a, b)), dashed };
   }
   if (mode.kind === "onoff") {
-    const a = inSegment(s, link, mode.a).on;
-    const b = inSegment(s, link, mode.b).on;
+    const a = inSegment(cfg, d, link, mode.a).on;
+    const b = inSegment(cfg, d, link, mode.b).on;
     const [color, alpha] = a && b ? ["#9aa0a6", 0.7] : !a && b ? ["#1fa64a", 0.95] : a && !b ? ["#d9342b", 0.95] : ["#c9ccd1", 0.12];
     return { color, alpha, width: widthOf(here.strength), dashed: false };
   }
   if (mode.kind === "ends") {
-    const colors = neuronColorsOf(s);
+    const colors = neuronColorsOf(cfg.neuronColor, d);
     return { color: colors[link.ref] ?? MISSING, color2: colors[link.tgt] ?? MISSING, alpha: off ? 0.3 : 0.95, width: widthOf(here.strength), dashed };
   }
+  if (mode.kind === "input") {
+    return { color: inputs[0] ?? MISSING, color2: inputs.at(-1), parts: inputs.length > 1 ? inputs : undefined, alpha: off ? 0.3 : 0.95, width: widthOf(here.strength), dashed };
+  }
   if (mode.kind === "group") {
-    // with groups picked in the filter, a link takes the colour of the first picked group it is in
-    const g = realGroups(link.groups).find((x) => !s.filters.groups.size || s.filters.groups.has(x));
+    const g = realGroups(link.groups)[0];
     return { color: g ? groupColor(s, g) : MISSING, alpha: g ? (off ? 0.3 : 0.95) : 0.18, width: widthOf(here.strength), dashed };
   }
   return { color: TYPE_COLORS[link.type] ?? "#999", alpha: off ? 0.22 : 0.92, width: widthOf(here.strength), dashed };
 }
 
-export function linkLegend(s: State): Legend {
-  const m = s.linkColor;
-  if (m.kind === "strength") return { kind: "gradient", title: s.encoding.measure === "cs" ? "CS" : "strength", min: "0", max: "strong", diverging: false };
+/** `inputs`: each input's name and colour. */
+export function linkLegend(s: State, cfg: NetConfig, links: Link[], inputs: [string, string][] = []): Legend {
+  const m = cfg.linkColor;
+  if (m.kind === "input") return { kind: "categories", title: "input", entries: inputs };
+  if (m.kind === "strength") return { kind: "gradient", title: cfg.encoding.measure === "cs" ? "CS" : "strength", min: "0", max: "strong", diverging: false };
   if (m.kind === "change") return { kind: "gradient", title: `${m.a} → ${m.b}`, min: "weaker", max: "stronger", diverging: true };
   if (m.kind === "onoff") return { kind: "categories", title: `on: ${m.a} → ${m.b}`, entries: [["on → on", "#9aa0a6"], ["off → on", "#1fa64a"], ["on → off", "#d9342b"], ["off → off", "#c9ccd1"]] };
   if (m.kind === "ends") return { kind: "categories", title: "ref → tgt colour", entries: [] };
   if (m.kind === "group") {
-    const shown = s.filters.groups.size ? [...s.filters.groups] : [...new Set(s.links.flatMap((l) => realGroups(l.groups)))].sort();
+    const shown = [...new Set(links.flatMap((l) => realGroups(l.groups)))].sort();
     return { kind: "categories", title: "group", entries: shown.slice(0, 16).map((g) => [g, groupColor(s, g)]) };
   }
   return { kind: "categories", title: "type", entries: Object.entries(TYPE_COLORS) };

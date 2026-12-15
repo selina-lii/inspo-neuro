@@ -1,12 +1,16 @@
 """Pure builders the API serves: neuron table, pair links, layouts and CCG traces, read from nd/cd/sd."""
+
 import numpy as np
 from sklearn.decomposition import PCA
 from sklearn.manifold import TSNE
 
 from neuropy.analyses.ccg_transforms import ConnectionStrength, ConnStrengthConfig, peak_waveform_on_lag_axis
 from neuropy.analyses.neurons_dataset import Key
-from neuropy.analyses.peak_fit import fit_peaks
+from neuropy.analyses.peak_fit import fit_peak_at, fit_peaks
+from neuropy.analyses.rate_match import thinned_ccgs
 from neuropy.ui.neuron_tag_install import load_tags
+
+from server.plugins import fit_owner
 
 EXCESS_WINDOW_MS = (1.0, 6.0)
 CH_PER_SHANK = 16   # neuropy.ui.ccg_panel.CH_PER_SHANK; that module imports Qt
@@ -105,7 +109,9 @@ def pair_links(cd, sd, session: str) -> list:
 
 
 def key_for_pair(cd, session: str, ref: int, tgt: int):
-    return next(k for k in session_keys(cd, session) if (ref, tgt) in cd.ptr[k].pair_set)
+    keys = session_keys(cd, session)
+    # unscreened pairs (grids, trays) belong to their conn type's selection too
+    return next((k for k in keys if (ref, tgt) in cd.ptr[k].pair_set), None) or next(k for k in keys if (ref, tgt) in cd.type_pairs(k))
 
 
 def _fit_inputs(cd, key, ref: int, tgt: int, segment: str):
@@ -119,6 +125,16 @@ def pair_fit(cd, sd, key, ref: int, tgt: int, segment: str = 'all'):
     ccg, baseline, bin_s = _fit_inputs(cd, key, ref, tgt, segment)
     fit = fit_peaks(ccg, baseline, bin_s)
     return fit.with_calls(sd.peak_calls(key, (ref, tgt))) if fit else None
+
+
+def hand_label(cd, sd, key, ref: int, tgt: int, segment: str = 'all') -> dict | None:
+    """The pair's hand-set peak and the one-peak template fitted to it, as the Qt 'label peak' chip draws them."""
+    mark = sd.peak_label(key, (ref, tgt))
+    if mark is None:
+        return None
+    t = fit_peak_at(*_fit_inputs(cd, key, ref, tgt, segment), mark['center'], mark['edge'])
+    return dict(center=mark['center'], edge=mark['edge'], fwhm=None if t is None else round(t.peaks[0].fwhm, 3),
+                lags=None if t is None else t.lags.round(4).tolist(), curve=None if t is None else t.curve.tolist())
 
 
 def fit_summary(fit) -> dict:
@@ -137,7 +153,36 @@ def _seg_data(cd, key, res: str, segment: str):
     return d, (0 if segment == 'all' else d.segment_index(segment))
 
 
-def session_traces(cd, session: str, segment: str = 'all') -> tuple:
+def unscreened_pairs(cd, key) -> list:
+    """*key*'s conn-type pairs the screen didn't pass and nobody admitted."""
+    return sorted(cd.type_pairs(key) - cd.ptr[key].pair_set)
+
+
+def _session_pairs(cd, session: str, unscreened: bool) -> list:
+    """``[(key, pairs)]`` per conn type with any: the traces' row order."""
+    out = [(k, unscreened_pairs(cd, k) if unscreened else sorted(p for p in cd.ptr[k].pair_set if p[0] != p[1]))
+           for k in session_keys(cd, session)]
+    return [(k, pairs) for k, pairs in out if pairs]
+
+
+def session_baselines(cd, session: str, method: str, segment: str = 'all', unscreened: bool = False) -> dict:
+    """``{res: float32 bytes}``: every pair's baseline under *method*, rows in session_traces' order; NaN where a pair has no fit of its own."""
+    blocks = {'lowres': [], 'highres': []}
+    for k, pairs in _session_pairs(cd, session, unscreened):
+        refs, tgts = np.array(pairs).T
+        for res in blocks:
+            d, i = _seg_data(cd, k, res, segment)
+            ccg = d.ccg[i][refs, tgts].astype(float)
+            bin_s = d.conf.duration / (ccg.shape[-1] - 1)
+            if (owner := fit_owner(cd, method)) is not None:
+                rows = owner.rows(cd, session, method, segment, pairs, ccg, bin_s)
+            else:
+                rows = ConnectionStrength.baseline(ccg, d.ccg_null[i][refs, tgts], d.conf, method, bin_size_eff=bin_s)
+            blocks[res].append(np.asarray(rows, dtype=np.float32))
+    return {res: np.concatenate(rows).tobytes() if rows else b'' for res, rows in blocks.items()}
+
+
+def session_traces(cd, session: str, segment: str = 'all', unscreened: bool = False) -> tuple:
     """``(meta, {res: float32 bytes, res_acg: …})``: every pair's CCG then baseline in *segment*, one row per pair in meta's order; one ACG row per neuron."""
     meta = dict(pairs=[])
     blocks = {'lowres': [], 'highres': []}
@@ -148,10 +193,7 @@ def session_traces(cd, session: str, segment: str = 'all') -> tuple:
     for res in blocks:   # each neuron's ACG, from the first conn type: every type's matrix holds every neuron
         d, i = _seg_data(cd, k0, res, segment)
         acgs[res] = d.ccg[i][np.arange(n), np.arange(n)].astype(np.float32)
-    for k in session_keys(cd, session):
-        pairs = sorted(p for p in cd.ptr[k].pair_set if p[0] != p[1])
-        if not pairs:
-            continue
+    for k, pairs in _session_pairs(cd, session, unscreened):
         refs, tgts = np.array(pairs).T
         meta['pairs'] += [[int(r), int(t)] for r, t in pairs]
         for res in blocks:
@@ -321,15 +363,31 @@ def extends(cd, session: str) -> list:
             for n, s, w, b, c, sg in cd.saved_extends() if s == session]
 
 
-def extend_pair(cd, session: str, ref: int, tgt: int, name: str, window_ms: float, bin_ms: float, segment: str) -> dict:
-    """One pair from a stored extend unit, with ACGs and the hollow-convolution baseline the Qt panel refits; None when not computed."""
-    k = session_keys(cd, session)[0].nd()
-    hit = cd.extend_ccg_for(name, k.change(segment=segment), window_ms, bin_ms)   # 'all' is a segment label here, as the Qt panel passes it
-    if hit is None or max(ref, tgt) >= hit[1].shape[0] or not hit[1][np.ix_([ref, tgt], [ref, tgt])].all():
-        return dict(computed=False)
-    ccg = np.asarray(hit[0][ref, tgt], dtype=float)
-    n = ccg.shape[-1]
+def extend_traces(cd, session: str, name: str, window_ms: float, bin_ms: float, segment: str) -> tuple:
+    """``(meta, float32 bytes)``: a stored extend unit's computed pairs as CCG then baseline per row in meta's order, then every neuron's ACG."""
+    hit = cd.extend_ccg_for(name, Key(session=session, segment=segment), window_ms, bin_ms)
+    if hit is None:
+        return dict(pairs=[], lags=[], neurons=0), b''
+    ccg, computed = hit
+    done = np.diag(computed)
+    refs, tgts = np.nonzero(computed & computed.T & done[:, None] & done[None, :] & ~np.eye(len(done), dtype=bool))
+    rows = np.asarray(ccg[refs, tgts], dtype=float)
+    baseline = ConnectionStrength.baseline_conv(rows, None, cd.conf, bin_size_eff=bin_ms / 1e3)
+    every = np.arange(len(done))
+    acgs = np.where(done[:, None], np.asarray(ccg[every, every], dtype=float), np.nan)
     half = window_ms / 2
-    baseline = ConnectionStrength.baseline_conv(ccg, None, cd.conf, bin_size_eff=bin_ms / 1e3)
-    return dict(computed=True, lags=np.linspace(-half, half, n).round(4).tolist(), ccg=ccg.tolist(), baseline=np.asarray(baseline).tolist(),
-                acg_ref=np.asarray(hit[0][ref, ref], dtype=float).tolist(), acg_tgt=np.asarray(hit[0][tgt, tgt], dtype=float).tolist())
+    meta = dict(pairs=np.stack([refs, tgts], axis=1).tolist(), lags=np.linspace(-half, half, ccg.shape[-1]).round(4).tolist(), neurons=len(done))
+    return meta, np.concatenate([np.concatenate([rows, baseline], axis=1).ravel(), acgs.ravel()]).astype(np.float32).tobytes()
+
+
+def thin_rows(cd, sd, session: str, segment: str, res: str, pairs: list, cfg) -> bytes:
+    """rate_match.thinned_ccgs per conn type, back in *pairs*' order: each pair's CCG row, then its baseline row."""
+    by_key = {}
+    for i, (r, t) in enumerate(pairs):
+        by_key.setdefault(key_for_pair(cd, session, r, t), []).append(i)
+    out = [None] * len(pairs)
+    for k, idx in by_key.items():
+        ccg, base = thinned_ccgs(cd, sd, k, segment, [pairs[i] for i in idx], cfg, res)
+        for j, i in enumerate(idx):
+            out[i] = np.concatenate([ccg[j], base[j]])
+    return np.asarray(out, dtype=np.float32).tobytes()

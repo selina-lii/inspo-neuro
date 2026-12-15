@@ -3,7 +3,7 @@
 import type { ThreeEvent } from "@react-three/fiber";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Color, InstancedMesh, Object3D, SphereGeometry } from "three";
-import type { PairLines, StatsPick, StatsValue } from "../../../core/stats";
+import { ciApart, type PairLines, type StatsPick, type StatsValue } from "../../../core/stats";
 import { hoverValue, pickValue } from "../../../statsActions";
 import type { BoardLayout } from "./boardGeometry";
 import { Segments } from "./Segments";
@@ -11,11 +11,10 @@ import { Segments } from "./Segments";
 const PICKED = "#ffb000";
 const OUTLIER = "#cc0000";
 const LINE_GREY = "#7a7f88";
-const HIDDEN = "#b4b8bf";
 
-type Props = { board: string; layout: BoardLayout; values: Record<string, StatsValue>; grayed: Set<string>; pick: StatsPick; res: string; fg: string; mode: PairLines };
+type Props = { board: string; layout: BoardLayout; values: Record<string, StatsValue>; pick: StatsPick; res: string; fg: string; mode: PairLines };
 
-export function BoardDots({ board, layout, values, grayed, pick, res, fg, mode }: Props) {
+export function BoardDots({ board, layout, values, pick, res, fg, mode }: Props) {
   const mesh = useRef<InstancedMesh>(null);
   const geometry = useMemo(() => new SphereGeometry(0.045, 10, 8), []);   // balls, like the bodies, read from any angle
   const [hover, setHover] = useState<number | null>(null);
@@ -33,24 +32,25 @@ export function BoardDots({ board, layout, values, grayed, pick, res, fg, mode }
       dummy.scale.setScalar(i === hover ? 1.5 : 1);
       dummy.updateMatrix();
       m.setMatrixAt(i, dummy.matrix);
-      m.setColorAt(i, color.set(grayed.has(d.id) ? HIDDEN : d.outlier ? OUTLIER : fg));
+      m.setColorAt(i, color.set(d.outlier ? OUTLIER : fg));
     });
     m.count = dots.length;
     m.instanceMatrix.needsUpdate = true;
     if (m.instanceColor) m.instanceColor.needsUpdate = true;
     m.computeBoundingSphere();
-  }, [dots, pick, hover, fg, grayed]);
+  }, [dots, pick, hover, fg]);
 
+  // a step whose two CIs don't overlap draws bold
   const lines = useMemo(() => {
-    const faint: number[] = [];
-    const bright: number[] = [];
+    const out = { faint: [] as number[], bright: [] as number[], faintBold: [] as number[], brightBold: [] as number[] };
     for (const [a, b] of pairLines) {
       const [p, q] = [dots[a]!, dots[b]!];
-      if (values[p.id]?.pair === pick.pair) bright.push(p.x, p.y, p.z, q.x, q.y, q.z);
-      else if (mode === "faint" && !grayed.has(p.id)) faint.push(p.x, p.y, p.z, q.x, q.y, q.z);
+      const bold = ciApart(values[p.id], values[q.id]);
+      if (values[p.id]?.pair === pick.pair) out[bold ? "brightBold" : "bright"].push(p.x, p.y, p.z, q.x, q.y, q.z);
+      else if (mode === "faint") out[bold ? "faintBold" : "faint"].push(p.x, p.y, p.z, q.x, q.y, q.z);
     }
-    return { faint, bright };
-  }, [pairLines, dots, pick, values, mode, grayed]);
+    return out;
+  }, [pairLines, dots, pick, values, mode]);
 
   const idAt = (e: ThreeEvent<MouseEvent | PointerEvent>) => (e.instanceId === undefined ? null : dots[e.instanceId]?.id ?? null);
 
@@ -59,7 +59,9 @@ export function BoardDots({ board, layout, values, grayed, pick, res, fg, mode }
       {mode !== "off" && (
         <>
           <Segments points={lines.faint} color={fg} opacity={lit.length ? 0.03 : 0.12} dim={3} />
+          <Segments points={lines.faintBold} color={fg} width={3} opacity={lit.length ? 0.08 : 0.5} dim={3} />
           <Segments points={lines.bright} color={LINE_GREY} width={pick.lineage ? 3 : 2} opacity={pick.lineage ? 1 : 0.6} dim={3} />
+          <Segments points={lines.brightBold} color={LINE_GREY} width={pick.lineage ? 6 : 5} opacity={pick.lineage ? 1 : 0.8} dim={3} />
         </>
       )}
       <instancedMesh ref={mesh} args={[geometry, undefined, Math.max(dots.length, 1)]}

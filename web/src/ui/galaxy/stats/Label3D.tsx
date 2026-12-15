@@ -1,12 +1,13 @@
 // Text that lies in a board's plane and turns with it: drawn once to a canvas texture, no font download.
+import type { ThreeEvent } from "@react-three/fiber";
 import { useEffect, useMemo } from "react";
 import { CanvasTexture, LinearFilter, SRGBColorSpace } from "three";
 
 const PX = 64;   // canvas pixels per text line
 
-type Props = { text: string; position: [number, number, number]; height: number; color: string; anchor?: "left" | "center" | "right"; bold?: boolean };
+type Props = { text: string; position: [number, number, number]; height: number; color: string; anchor?: "left" | "center" | "right"; bold?: boolean; onClick?: () => void };
 
-export function Label3D({ text, position, height, color, anchor = "center", bold = false }: Props) {
+export function Label3D({ text, position, height, color, anchor = "center", bold = false, onClick }: Props) {
   const { texture, aspect } = useMemo(() => {
     const canvas = document.createElement("canvas");
     const ctx = canvas.getContext("2d")!;
@@ -27,7 +28,7 @@ export function Label3D({ text, position, height, color, anchor = "center", bold
   const w = height * aspect;
   const dx = anchor === "left" ? w / 2 : anchor === "right" ? -w / 2 : 0;
   return (
-    <mesh position={[position[0] + dx, position[1], position[2]]} raycast={() => null}>
+    <mesh position={[position[0] + dx, position[1], position[2]]} {...(onClick ? { onClick: (e: ThreeEvent<MouseEvent>) => (e.stopPropagation(), onClick()) } : { raycast: () => null })}>
       <planeGeometry args={[w, height]} />
       <meshBasicMaterial map={texture} transparent depthWrite={false} />
     </mesh>

@@ -1,27 +1,37 @@
-// Named workspaces: a project's space as arranged (open tests, boards, grids, ties, panels, network copies), a file each on the server, saved as it changes.
-import { fail, openSession, panelsFrom } from "./actions";
-import { PICK_DEFAULTS, type CcgGrid, type PairNode, type StyleNode } from "./core/grid";
+// Named workspaces: a project's space as arranged (open tests, boards, grids, ties, panels, networks), a file each on the server, saved as it changes.
+import { addNetwork, fail, panelsFrom } from "./actions";
+import { PICK_DEFAULTS, type CcgGrid, type PairNode, type SortNode, type StyleNode, type ThinNode } from "./core/grid";
 import type { Tie } from "./core/stack";
-import type { Board, StatsConfig } from "./core/stats";
-import { store, type NetworkCopy, type SpacePanel } from "./core/store";
+import type { Board, Rule, StatsConfig } from "./core/stats";
+import { initial, store, DEFAULT_NET, DEFAULT_PANELS, type CcgOptions, type Network, type SpacePanel, type State } from "./core/store";
+import { remeasure } from "./sessionActions";
 import { api } from "./io/api";
+import { abandonLoads } from "./io/loading";
 import { loadTies } from "./stackActions";
 import { legacyWires } from "./wireActions";
 import type { Wire } from "./core/wires";
 import { loadStats } from "./statsActions";
+import { beginLoad, endLoad, isCurrent, loadingSpace } from "./spaceLoad";
+import { hooks } from "./ext";
+
+type OldCopy = { id: string; segment: string; p: [number, number, number]; s?: number; input?: string | null };
 
 export type WorkspaceDoc = {
-  tests: { id: string; name: string; config: StatsConfig }[]; boards: Board[]; session?: string;
-  grids?: CcgGrid[]; pairNodes?: PairNode[]; styleNodes?: StyleNode[]; ties?: Tie[]; wires?: Wire[]; panels?: SpacePanel[];
-  networks?: Record<string, NetworkCopy[]>; mainHidden?: Record<string, boolean>;
-  mainAt?: Record<string, [number, number, number]>;
+  tests: { id: string; name: string; config: StatsConfig }[]; boards: Board[]; universal?: Rule[];
+  view?: Partial<View>; ccg?: CcgOptions; grids?: CcgGrid[]; pairNodes?: PairNode[]; styleNodes?: StyleNode[]; sortNodes?: SortNode[]; thinNodes?: ThinNode[]; cells?: string[]; ties?: Tie[]; wires?: Wire[]; panels?: SpacePanel[]; nets?: Network[];
+  // saved while there was an open session: its network ("main") and its copies, per session
+  session?: string; networks?: Record<string, OldCopy[]>; mainHidden?: Record<string, boolean>; mainAt?: Record<string, [number, number, number]>;
 };
 
 let doc: WorkspaceDoc = { tests: [], boards: [] };
-let loading = false;
 let timer = 0;
 let pending: (() => void) | null = null;
 let refs: unknown[] = [];
+
+// what the viewer sets stays in its workspace: another opens with its own, else the defaults, never the last one's
+const VIEW = ["ccg", "objectScale", "cardScale", "stackCards", "shownThemes", "cables", "pairOrder", "tieOnAdd"] as const;
+type View = Pick<State, (typeof VIEW)[number]>;
+const viewOf = (s: State): View => Object.fromEntries(VIEW.map((k) => [k, s[k]])) as View;
 
 // the stats workspace this replaced carries only tests and boards: the rest was kept in this browser
 function legacy<T>(key: string, fallback: T): T {
@@ -33,14 +43,9 @@ function legacy<T>(key: string, fallback: T): T {
   }
 }
 
-export const networksOf = (session: string): NetworkCopy[] =>
-  (doc.networks?.[session] ?? legacy<NetworkCopy[]>(`networks:${store.get().project}:${session}`, [])).map(({ input: _, ...n }: NetworkCopy & { input?: unknown }) => n);
-export const mainAtOf = (session: string): [number, number, number] => doc.mainAt?.[session] ?? [0, 0, 0];
-export const mainHiddenOf = (session: string): boolean => doc.mainHidden?.[session] ?? legacy(`mainHidden:${store.get().project}:${session}`, false);
-
 const watched = () => {
   const s = store.get();
-  return [s.workspace, s.session, s.stats.tests, s.stats.boards, s.grids, s.pairNodes, s.styleNodes, s.ties, s.wires, s.panels, s.networks, s.mainHidden, s.mainAt];
+  return [s.workspace, ...VIEW.map((k) => s[k]), s.stats.tests, s.stats.boards, s.stats.universal, s.grids, s.pairNodes, s.styleNodes, s.sortNodes, s.thinNodes, s.cells, s.ties, s.wires, s.panels, s.networks];
 };
 
 function flush(): void {
@@ -52,13 +57,11 @@ function flush(): void {
 store.subscribe(() => {
   const s = store.get();
   const now = watched();
-  if (loading || !s.workspace || !s.session || now.every((x, i) => x === refs[i])) return;
+  if (loadingSpace() || !s.workspace || now.every((x, i) => x === refs[i])) return;
   refs = now;
   doc = {
-    session: s.session, tests: s.stats.tests.map((t) => ({ id: t.id, name: t.name, config: t.config })), boards: s.stats.boards,
-    grids: s.grids.map(({ xlim: _, ...g }) => g), pairNodes: s.pairNodes, styleNodes: s.styleNodes, ties: s.ties, wires: s.wires, panels: s.panels,
-    networks: { ...doc.networks, [s.session]: s.networks }, mainHidden: { ...doc.mainHidden, [s.session]: s.mainHidden },
-    mainAt: { ...doc.mainAt, [s.session]: s.mainAt },
+    tests: s.stats.tests.map((t) => ({ id: t.id, name: t.name, config: t.config })), boards: s.stats.boards, universal: s.stats.universal, view: viewOf(s),
+    grids: s.grids, pairNodes: s.pairNodes, styleNodes: s.styleNodes, sortNodes: s.sortNodes, thinNodes: s.thinNodes, cells: [...s.cells], ties: s.ties, wires: s.wires, panels: s.panels, nets: s.networks,
   };
   const [name, body] = [s.workspace, doc];
   window.clearTimeout(timer);
@@ -66,34 +69,70 @@ store.subscribe(() => {
   timer = window.setTimeout(flush, 600);
 });
 
+/** A workspace saved with an open session: its network becomes network "main" and its copies networks in their
+ * segments, each with its config panel; what fed them (a grid, a tie) still does. */
+function migrated(old: WorkspaceDoc, sessions: string[]): { nets: Network[]; wires: Wire[]; panels: SpacePanel[] } {
+  // the project's sessions may not be known yet: the one it was saved with stands until they are
+  const session = old.session && (!sessions.length || sessions.includes(old.session)) ? old.session : sessions[0]!;
+  const at = old.mainAt?.[session] ?? [0, 0, 0];
+  const copies = (old.networks?.[session] ?? []).map(({ input: _, ...n }) => n);
+  const nets: Network[] = [
+    ...(old.mainHidden?.[session] ? [] : [{ id: "main", p: at, config: DEFAULT_NET }]),
+    ...copies.map((c) => ({ id: c.id, p: c.p, s: c.s, config: { ...DEFAULT_NET, segment: c.segment } })),
+  ];
+  const panels = nets.map((n): SpacePanel => ({ id: `net-${n.id}`, kind: "network", w: 420, h: 520 }));
+  return { nets, panels, wires: nets.map((n) => ({ from: `panel:net-${n.id}`, to: `net:${n.id}` })) };
+}
+
 export async function openWorkspace(name: string): Promise<void> {
   flush();
-  loading = true;
+  abandonLoads();
+  const load = beginLoad(name);
   try {
-    doc = await api.workspace(name);
+    const got = await api.workspace(name);
+    if (!isCurrent(load)) return;
+    doc = got;
     const { sessions, project } = store.get();
     const grids: (CcgGrid & Record<string, unknown>)[] = doc.grids ?? legacy(`grids:${project}`, []);
+    toExt(doc, grids);
     // a workspace from before the wires kept them on the grids and network copies
     const wires = doc.wires ?? legacyWires(grids, Object.values(doc.networks ?? {}).flat());
+    const old = doc.nets ? null : migrated({ ...doc, wires }, sessions);
+    const saved = { ...(doc.ccg && { ccg: doc.ccg }), ...doc.view };
+    const view = { ...viewOf(initial), ...saved, ccg: { ...initial.ccg, ...saved.ccg } };
+    const renorm = view.ccg.norms.join() !== store.get().ccg.norms.join();
     store.set({
-      workspace: name, picked3: null, panels: panelsFrom(doc.panels ?? legacy("panels", undefined)), wires,
+      ...view, workspace: name, picked3: null, playback: null, labelDraft: null, selection: { neurons: new Set(), links: new Set() }, networks: doc.nets ?? old!.nets,
+      panels: [...panelsFrom(doc.panels ?? legacy("panels", undefined)), ...(old?.panels ?? [])], wires: [...wires, ...(old?.wires ?? [])],
       grids: grids.map(({ source: _s, config: _c, legend: _l, style: _y, ...g }) => g as CcgGrid),
       // nodes saved as filters of another source take a pick's fields
-      pairNodes: (doc.pairNodes ?? legacy(`pairNodes:${project}`, [])).map((n) => ({ ...PICK_DEFAULTS, ...n })), picks: {}, styleNodes: doc.styleNodes ?? [],
+      pairNodes: (doc.pairNodes ?? legacy(`pairNodes:${project}`, [])).map((n) => ({ ...PICK_DEFAULTS, ...n })), picks: {}, styleNodes: doc.styleNodes ?? [], sortNodes: doc.sortNodes ?? [], thinNodes: doc.thinNodes ?? [], cells: new Set(doc.cells ?? []),
     });
-    await openSession(doc.session && sessions.includes(doc.session) ? doc.session : sessions[0]!);
-    await loadStats(doc);
+    if (renorm) remeasure();
+    void loadStats(doc, load);
     loadTies(doc.ties ?? legacy(`ties:${project}`, []));
   } catch (error) {
     fail(error);
   } finally {
-    loading = false;
-    refs = watched();
+    if (isCurrent(load)) refs = watched();
+    endLoad(load);
   }
 }
 
-/** An empty workspace, "untitled N", opened on the project's first session. */
-export const newWorkspace = () => openNew((n) => `untitled ${n}`, { tests: [], boards: [], grids: [], pairNodes: [], ties: [], networks: {}, mainHidden: {} });
+/** Each module's fields an older workspace kept on its options and grids, moved into the module's ext. */
+function toExt(d: WorkspaceDoc, grids: Record<string, unknown>[]): void {
+  const ms = hooks("migrate");
+  for (const o of [d.ccg, d.view?.ccg, ...(d.panels ?? []).map((p) => p.ccg)]) if (o) for (const m of ms) m.ccg?.(o as Record<string, unknown>);
+  for (const g of grids) for (const m of ms) m.grid?.(g);
+}
+
+const BLANK: WorkspaceDoc = { tests: [], boards: [], grids: [], pairNodes: [], ties: [], nets: [] };
+
+/** A new workspace, "untitled N": one empty network and its config panel with the default panels, or nothing in it. */
+export async function newWorkspace(empty = false): Promise<void> {
+  await openNew((n) => `untitled ${n}`, empty ? { ...BLANK, panels: DEFAULT_PANELS.map((p) => ({ ...p, closed: true })) } : BLANK);
+  if (!empty) addNetwork();
+}
 
 /** The open workspace as it is now, under "<name> copy", opened. */
 export function duplicateWorkspace(): Promise<void> {
@@ -104,6 +143,7 @@ export function duplicateWorkspace(): Promise<void> {
 
 /** Save *body* under the first free name *names* gives, and open it. */
 async function openNew(names: (n: number) => string, body: WorkspaceDoc): Promise<void> {
+  abandonLoads();
   const taken = new Set(store.get().workspaces);
   let n = 1;
   while (taken.has(names(n))) n++;

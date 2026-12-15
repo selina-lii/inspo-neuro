@@ -1,6 +1,6 @@
 // Stats tests as the Python StatsTestBackend sees them, plus the pure logic of boards in the 3D space. No React here.
 
-export type Rule = { kind: string; name: string; values: string[]; side: string };
+export type Rule = { kind: string; name: string; values: (string | number)[]; side: string; negate?: boolean };
 
 /** One group row; field names are NeuroPy's RowConfig, so a config round-trips with the Qt panel. */
 export type RowConfig = {
@@ -13,15 +13,25 @@ export type RowConfig = {
 
 export type TestConfig = {
   test_type: string | null; sides: string; direction: string; nonparametric: boolean; log_transform: boolean;
-  zscore: boolean; remove_outliers: boolean; post_hoc: boolean; p_adjust: string; greenhouse_geisser: boolean; thin: number; thin_seed: number;
+  zscore: boolean; remove_outliers: boolean; post_hoc: boolean; p_adjust: string; greenhouse_geisser: boolean; thin: number; thin_seed: number; exclude_zero: boolean; unit: string; in_rows_min: number; in_rows_max: number;
 };
 
-export type ViewConfig = { violin: boolean; outliers: boolean; sig_brackets: boolean; show_n: boolean; wh_ratio: string };
+export type ViewConfig = { violin: boolean; outliers: boolean; sig_brackets: boolean; trend?: boolean; show_n: boolean; wh_ratio: string };
 
-export type StatsConfig = { rows: RowConfig[]; test: TestConfig; view: ViewConfig; display: Record<string, unknown> | null };
+export type StatsConfig = { rows: RowConfig[]; test: TestConfig; view: ViewConfig; display: Record<string, unknown> | null; universal_rules?: Rule[] };
 
 export type PickerKey = "sess" | "ct" | "seg" | "res" | "grp" | "data";
 export type ListPickerKey = Exclude<PickerKey, "grp" | "data">;
+
+/** The segment families keyed by their picker item, as a picker folds them. */
+export const familyItems = (o: StatsOptions): Record<string, string[]> =>
+  Object.fromEntries(Object.entries(o.families).map(([f, members]) => [o.family_prefix + f, members]));
+
+/** *items* with each family whose members are all there folded into its picker item, at its first member's place. */
+export function foldFamilies(items: string[], families: Record<string, string[]>): string[] {
+  const owner = new Map(Object.entries(families).filter(([, m]) => m.length && m.every((x) => items.includes(x))).flatMap(([f, m]) => m.map((x) => [x, f] as const)));
+  return [...new Set(items.map((x) => owner.get(x) ?? x))];
+}
 
 export type StatsOptions = {
   pickers: Record<PickerKey, { field: keyof RowConfig; label: string; plural: string; items: string[] }>;
@@ -40,7 +50,10 @@ export type StatsOptions = {
 };
 
 /** One measured value: a pair's metric in one row's segments at one resolution. Every board showing it shares this record. */
-export type StatsValue = { pair: string; session: string; ref: number; tgt: number; row: string; res: string; metric: string; raw: number | null };
+export type StatsValue = { pair: string; session: string; ref: number; tgt: number; row: string; res: string; metric: string; raw: number | null; ci?: [number, number] | null };
+
+/** Two values' CIs don't overlap: a significant step between them. */
+export const ciApart = (a?: StatsValue, b?: StatsValue) => !!a?.ci && !!b?.ci && (a.ci[1] < b.ci[0] || b.ci[1] < a.ci[0]);
 
 export type ResultRow = { name: string; color: string; ids: string[]; y: (number | null)[] };
 
@@ -90,9 +103,10 @@ export type StatsState = {
   boards: Board[];
   pick: StatsPick;
   hover: { id: string; x: number; y: number } | null;   // the value under the cursor, at its screen point
+  universal: Rule[];   // what a test with universal rules switched on adds to every row
 };
 
-export const EMPTY_STATS: StatsState = { options: null, saved: [], tests: [], active: null, values: {}, boards: [], pick: { ids: new Set(), pair: null, lineage: false }, hover: null };
+export const EMPTY_STATS: StatsState = { options: null, saved: [], tests: [], active: null, values: {}, boards: [], pick: { ids: new Set(), pair: null, lineage: false }, hover: null, universal: [] };
 
 export const PICKER_ORDER: PickerKey[] = ["sess", "ct", "seg", "res", "grp", "data"];
 
@@ -190,4 +204,14 @@ export function defaultPose(boards: Board[], center: Vec3, extent: number, half:
   let k = 0;
   while (boards.some((b) => Math.hypot(b.pose.p[0] - x, b.pose.p[2] - (center[2] - k * step)) < half)) k++;
   return { p: [x, center[1], center[2] - k * step], q: axisQuat("+x") };
+}
+
+/** Saved tests by family, the folder before a name's "/"; tests in no family come first, under "". */
+export function byFamily<T extends { name: string }>(saved: T[]): [string, T[]][] {
+  const out = new Map<string, T[]>([["", []]]);
+  for (const x of saved) {
+    const fam = x.name.includes("/") ? x.name.slice(0, x.name.lastIndexOf("/")) : "";
+    out.set(fam, [...(out.get(fam) ?? []), x]);
+  }
+  return [...out].filter(([, xs]) => xs.length);
 }

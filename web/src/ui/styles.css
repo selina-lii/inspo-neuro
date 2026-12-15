@@ -7,6 +7,8 @@
   --line: #e3e0da;
   --accent: #3a6df0;
   --chip: #efece6;
+  --cell-off: #c9ccd3;
+  --cell-del: #f0b4b4;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -19,6 +21,8 @@
     --line: #2c3037;
     --accent: #7aa2ff;
     --chip: #262a31;
+    --cell-off: #4a4f58;
+    --cell-del: #8a4646;
     color-scheme: dark;
   }
 }
@@ -69,29 +73,9 @@ table.metadata td { padding: 2px 10px 2px 0; vertical-align: top; }
 main { flex: 1; display: flex; position: relative; min-height: 0; overflow: clip; }
 .map { flex: 1; position: relative; overflow: clip; background: var(--map); }
 .map > canvas { position: absolute; inset: 0; pointer-events: none; }
-.map .react-flow { position: absolute; inset: 0; background: transparent; }
-.map .react-flow__pane { cursor: grab; }
-.map .react-flow__node-neuron, .map .react-flow__node-area { background: none; border: 0; padding: 0; }
-.map-tools { position: absolute; left: 330px; top: 10px; z-index: 15; display: flex; gap: 10px; align-items: center; pointer-events: none; }
-.map-tools button, .map-tools input { pointer-events: auto; }
-.map-hint { color: var(--muted); font-size: 11px; }
-.ndot { border: 1.5px solid var(--map); box-sizing: border-box; outline: 0 solid #ff1dce; cursor: pointer; }
-.ndot.int { border-radius: 50%; }
-.ndot.pyr { clip-path: polygon(50% 0, 100% 90%, 0 90%); border: 0; }
-.ndot.ring { outline-style: solid; }
-.ndot.pyr.ring { filter: drop-shadow(0 0 2px #ff1dce) drop-shadow(0 0 2px #ff1dce); }
-.area { width: 100%; height: 100%; border: 2px dashed var(--accent); background: rgba(58, 109, 240, 0.06); }
-.area.on { border-style: solid; }
-.area-head { display: inline-flex; align-items: center; background: var(--panel); border-bottom-right-radius: 8px; white-space: nowrap; }
-.area-head button { padding: 0 6px; }
 .splash { flex: 1; display: grid; place-items: center; color: var(--muted); font-size: 15px; }
 .picker { display: flex; flex-direction: column; gap: 6px; min-width: 220px; color: var(--fg); }
 
-.card { background: var(--panel); border: 2px solid; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12); overflow: hidden; white-space: nowrap; outline: 0 solid #ff1dce; cursor: pointer; }
-.card.selected { outline-style: solid; }
-.card-title { font-weight: 600; display: flex; align-items: center; gap: 4px; }
-.card-meta { color: var(--muted); }
-.card-tags { color: var(--accent); font-size: 10px; }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
 .dot.big { width: 12px; height: 12px; margin-right: 6px; }
 
@@ -134,10 +118,11 @@ main { flex: 1; display: flex; position: relative; min-height: 0; overflow: clip
 .ccg .cursor text { font-size: 9px; fill: var(--fg); pointer-events: none; }
 
 .busy { position: fixed; top: 84px; left: 50%; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 14px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.15); }
-.toasts { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none; }
+.toasts { position: fixed; z-index: 1000; bottom: 18px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none; }
 .toast { pointer-events: auto; background: var(--fg); color: var(--bg); border-radius: 8px; padding: 8px 14px; display: flex; gap: 10px; align-items: center; }
 .toast button { background: transparent; color: inherit; border-color: currentColor; }
-.toast.loading { opacity: 0.85; font-size: 12px; }
+.toast.loading { opacity: 0.85; font-size: 12px; max-width: 60vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
+.notice { pointer-events: auto; background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18); padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; max-height: 50vh; overflow: auto; }
 .toast.error { background: #c0392b; color: #fff; cursor: pointer; }
 
 .float { position: fixed; z-index: 20; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18); display: flex; flex-direction: column; }
@@ -149,6 +134,7 @@ main { flex: 1; display: flex; position: relative; min-height: 0; overflow: clip
 .picker > button.on { background: var(--accent); color: #fff; border-color: transparent; }
 .picker-pop { position: absolute; top: 110%; left: 0; z-index: 40; width: 300px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2); padding: 8px; }
 .picker-float { position: fixed; z-index: 1000; }
+.drag-note { position: fixed; z-index: 1000; pointer-events: none; padding: 2px 8px; border-radius: 4px; background: var(--panel); color: var(--fg); font-size: 12px; box-shadow: 0 1px 4px #0006; }
 .picker-float { display: flex; }
 .picker-float .picker-pop { position: static; max-height: 100%; box-sizing: border-box; display: flex; flex-direction: column; }
 .picker-float .picker-list { max-height: none; flex: 1; min-height: 0; }
@@ -156,12 +142,16 @@ main { flex: 1; display: flex; position: relative; min-height: 0; overflow: clip
 .picker-list { max-height: 340px; overflow-y: auto; margin-top: 6px; display: flex; flex-direction: column; }
 .picker-list label { display: flex; gap: 6px; align-items: center; padding: 2px 4px; border-radius: 4px; cursor: pointer; }
 .picker-list label:hover { background: var(--chip); }
+.picker-list label.member { padding-left: 22px; }
+.picker-list .fold { margin-left: auto; }
+.picker-pop.sticky { width: 400px; }
+.color-pop .picker-pop { width: auto; }
+.picker-pop.sticky .picker-list { max-height: 60vh; }
+.pop-head { justify-content: space-between; margin-bottom: 4px; }
 .galaxy canvas { pointer-events: auto; }
 .labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 3; }
 .labels > div { position: absolute; left: 0; top: 0; }
 .tip { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; font-size: 11px; white-space: nowrap; margin-top: -10px; }
-.shank-label { font-size: 10px; color: var(--muted); white-space: nowrap; }
-.shank-label.on { color: var(--accent); font-weight: 600; }
 
 /* panels: a blue outline so they are easy to find */
 .float { border: 2px solid var(--accent); }
@@ -170,14 +160,9 @@ main { flex: 1; display: flex; position: relative; min-height: 0; overflow: clip
 .row.wrap { flex-wrap: wrap; margin: 4px 0; }
 .rowlabel { font-weight: 600; font-size: 11px; color: var(--accent); text-transform: uppercase; letter-spacing: 0.05em; width: 52px; }
 
-/* a map's frame and the panels that live in the space */
-.map .react-flow__node-mapframe, .map .react-flow__node-panel { background: none; border: 0; padding: 0; }
-.map-frame { width: 100%; height: 100%; border: 2px dashed color-mix(in srgb, var(--muted) 60%, transparent); pointer-events: none; }
-.map-frame.active { border-color: var(--accent); border-style: solid; }
-.map-frame-head { display: inline-flex; align-items: center; pointer-events: auto; cursor: move; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; transform: translateY(-110%); white-space: nowrap; }
-.map-frame.active .map-frame-head { border-color: var(--accent); color: var(--accent); }
 .space-panel { transform-origin: 0 0; background: var(--panel); border: 2px solid var(--accent); border-radius: 10px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18); display: flex; flex-direction: column; overflow: hidden; }
 .space-panel-head { display: flex; justify-content: space-between; align-items: center; padding: 5px 12px; font-weight: 600; font-size: 12px; color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--panel)); cursor: move; border-bottom: 1px solid var(--line); }
+.panel3d .space-panel-head { font-size: var(--title); }
 .space-panel-body { flex: 1; overflow: auto; padding: 8px 12px 20px; cursor: default; user-select: text; font-size: 11px; }
 /* controls in a 3D panel read at the size of the toolbars beside them */
 .space-panel-body :is(button, select, input) { font-size: inherit; }
@@ -214,7 +199,7 @@ main { flex: 1; display: flex; position: relative; min-height: 0; overflow: clip
 .placefields svg.pf { width: 180px; height: 64px; background: var(--map); border: 1px solid var(--line); border-radius: 4px; }
 
 /* plot extras */
-.ccg .testwin { fill: var(--accent); opacity: 0.07; }
+.ccg .testwin { fill: var(--accent); opacity: 0.12; }
 .ccg .acg { fill: none; stroke-width: 1.3; }
 .ccg .acg.ref { stroke: #2a9d8f; }
 .ccg .acg.tgt { stroke: #8e44ad; stroke-dasharray: 3 2; }
@@ -239,6 +224,13 @@ main { flex: 1; display: flex; position: relative; min-height: 0; overflow: clip
 /* pair list */
 .pairlist { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
 .pairlist .keys { font-size: 11px; }
+.pixel-board { display: flex; flex-direction: column; gap: 6px; font-size: 12px; height: 100%; }
+.pixel-board .keys { font-size: 11px; }
+.pixel-board-fit { flex: 1; min-height: 0; overflow: hidden; display: flex; justify-content: center; }
+.pixel-board-stage { position: relative; height: 100%; max-width: 100%; aspect-ratio: 1; }
+.pixel-board canvas { display: block; width: 100%; height: 100%; cursor: crosshair; outline: none; }
+.pixel-board canvas.pixel-board-mini { position: absolute; top: 4px; left: 4px; width: 30%; height: auto; aspect-ratio: 1; border: 1px solid var(--line); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18); cursor: move; }
+.pixel-board canvas:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 .pairrows { display: flex; flex-direction: column; }
 .pairrow { display: flex; align-items: center; gap: 6px; background: none; border: 0; border-radius: 4px; padding: 2px 4px; text-align: left; font-size: 12px; }
 .pairrow:hover { background: var(--chip); }
@@ -274,7 +266,9 @@ button.follow.on { opacity: 1; background: var(--accent); color: #fff; border-co
 button.primary { background: var(--accent); color: #fff; border-color: transparent; font-weight: 600; }
 .grow { flex: 1; }
 .num-input { width: 64px; }
-.rules-pop { width: 380px; display: flex; flex-direction: column; gap: 6px; }
+.rules-pop { width: 380px; display: flex; flex-direction: column; gap: 6px; overflow-y: auto; }
+.rules-pop > * { flex-shrink: 0; }
+.rule button.on { background: var(--accent); color: #fff; border-color: transparent; }
 .rule { border: 1px solid var(--line); border-radius: 6px; padding: 4px; }
 .rule-values { display: flex; flex-direction: column; gap: 2px; max-height: 120px; overflow-y: auto; margin-top: 4px; }
 input.bad { border-color: #d9342b; }
@@ -289,6 +283,8 @@ input.bad { border-color: #d9342b; }
 .board-tools select, .board-tools input { padding: 0 4px; font-size: 11px; }
 .board-tools button.on { background: var(--accent); color: #fff; border-color: transparent; }
 .board-tools .sep { height: 14px; }
+.board-tools .bar-lines { display: flex; flex-direction: column; gap: 2px; }
+.board-tools .bar-lines > .row { display: flex; gap: 2px; align-items: center; flex-wrap: nowrap; }
 .board-tools.vertical { flex-direction: column; align-items: flex-start; gap: 3px; }
 .board-tools.vertical > .row { gap: 2px; flex-wrap: nowrap; }
 .view-buttons { position: absolute; left: 50%; transform: translateX(-50%); top: 8px; z-index: 15; display: flex; gap: 2px; background: var(--panel); border: 2px solid var(--accent); border-radius: 10px; padding: 3px; }
@@ -304,8 +300,6 @@ input.bad { border-color: #d9342b; }
 .strip-lanes { display: flex; flex-direction: column; gap: 2px; max-height: 140px; overflow-y: auto; }
 .strip-lanes .tl-track { flex: none; }
 /* space panels resize from any edge; the handles show where the pointer is */
-.react-flow__node-panel .react-flow__resize-control { opacity: 0; }
-.react-flow__node-panel:hover .react-flow__resize-control { opacity: 1; }
 .linkish.hyper { color: #2f6fe0; text-decoration: underline; font-size: 13px; font-weight: 400; margin-left: 10px; }
 .space-menu { position: absolute; z-index: 30; min-width: 200px; max-height: 60vh; overflow: auto; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.2); padding: 4px; }
 .space-menu button { text-align: left; border: none; background: none; padding: 4px 10px; border-radius: 4px; }
@@ -349,3 +343,18 @@ input.bad { border-color: #d9342b; }
 .panel-select button { text-align: left; border: none; background: none; padding: 3px 8px; border-radius: 4px; white-space: nowrap; }
 .panel-select button:hover { background: var(--chip); }
 .panel-select button.on { background: var(--accent); color: #fff; }
+.ccgconfig details { border-top: 1px solid var(--line); padding: 2px 0; }
+.ccgconfig details:first-of-type { border-top: 0; }
+.ccgconfig summary { cursor: pointer; font-weight: 600; font-size: 11px; color: var(--accent); text-transform: uppercase; letter-spacing: 0.05em; padding: 3px 0; }
+.ccgconfig .note { font-size: 11px; margin: 0 0 4px; }
+.ccgconfig details.dropdown { position: relative; border: 1px solid var(--line); border-radius: 6px; padding: 0 6px; }
+.ccgconfig details.dropdown summary { font-weight: 400; text-transform: none; letter-spacing: 0; color: inherit; font-size: 12px; }
+.ccgconfig details.dropdown .menu { position: absolute; z-index: 5; top: 100%; left: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; display: flex; flex-direction: column; gap: 2px; white-space: nowrap; }
+.board-tools.panel { flex-direction: column; align-items: stretch; gap: 0; padding: 4px 8px 6px; min-width: 230px; white-space: normal; }
+.board-tools.panel > button:first-child { align-self: flex-start; }
+.board-tools.panel .row { gap: 4px; align-items: center; margin: 2px 0; }
+.board-tools.panel .row > .muted:first-child { min-width: 44px; font-size: 11px; }
+
+/* an action, not a setting: filled, so it reads apart from the chips */
+button.act { background: #d9822b; color: #fff; border: none; border-radius: 3px; padding: 1px 8px; font-weight: 600; cursor: pointer; }
+button.act.on { background: #8a4d14; }

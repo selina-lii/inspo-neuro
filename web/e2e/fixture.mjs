@@ -3,8 +3,9 @@
 
 export const SESSIONS = ["day1", "day2"];
 export const SEGMENTS = ["P1", "P2", "P3", "P4"];
-const LAGS = Array.from({ length: 41 }, (_, i) => i - 20);
-const HILAGS = LAGS.map((l) => l / 5);
+export const LAGS = Array.from({ length: 41 }, (_, i) => i - 20);
+export const HILAGS = LAGS.map((l) => l / 5);
+export const METHODS = ["conv", "tailed", "global", "jitter"];   // the core baseline methods, in the picker's order
 
 function rng(seed) {
   return () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
@@ -90,13 +91,15 @@ const trace = (session, ref, tgt, segment, res = "lowres") => [LAGS.map((lag) =>
 /** The API as the server answers it, kept in memory: workspaces persist across reloads of one browser context. */
 export function makeApi() {
   const fitting = { polls: 0 };
-  // `slow.ms` > 0: every answer takes that long, as a big session's would
-  const slow = { ms: 0 };
+  // `slow.ms` > 0: every answer (or only those whose path holds `slow.only`) takes that long, as a big session's would
+  const slow = { ms: 0, only: "" };
+  const saved = {};
   const workspaces = { main: { tests: [], boards: [], session: SESSIONS[0] } };
   const jobs = [];
   const images = {};
+  const labels = {};   // "session|ref|tgt" -> hand-set peak, as the server stores it with the pair's tags
   const json = (path, method, body) => {
-    if (path === "/projects") return { projects: ["surrogate"], open: "surrogate" };
+    if (path === "/projects") return { projects: ["surrogate"], labels: { surrogate: "surrogate" }, open: "surrogate" };
     if (path === "/sessions") return { name: "surrogate", sessions: SESSIONS, pair_groups: [], neuron_groups: [], group_meta: {} };
     if (path === "/workspaces") return { names: Object.keys(workspaces) };
     if (path.startsWith("/workspaces/")) {
@@ -116,19 +119,36 @@ export function makeApi() {
       const l = DATA[path.split("/")[2]].links[fitting.polls];
       return fitting.polls-- > 0 ? { done: 1, total: 9, running: true, fits: [{ ref: l.ref, tgt: l.tgt, fitted: false, confident: false }] } : { done: 0, total: 0, running: false, fits: [] };
     }
+    if (path.startsWith("/fit/")) {
+      const [, , session, ref, tgt] = path.split("/");
+      return { fitted: true, confident: true, label: "fit", lags: HILAGS, curve: HILAGS.map(() => 1), peaks: [], hand_label: labels[`${session}|${ref}|${tgt}`] ?? null };
+    }
+    if (path === "/peak_label") {
+      const k = `${body.session}|${body.ref}|${body.tgt}`;
+      if (body.mark) labels[k] = { center: body.mark[0], edge: body.mark[1], fwhm: 2 * Math.abs(body.mark[1] - body.mark[0]), lags: HILAGS, curve: HILAGS.map((x) => 1 + Math.exp(-((x - body.mark[0]) ** 2))) };
+      else delete labels[k];
+      return { fitted: true, confident: true, label: "fit", lags: HILAGS, curve: HILAGS.map(() => 1), peaks: [], hand_label: labels[k] ?? null };
+    }
     if (path.startsWith("/traces/")) {
       const s = path.split("/")[2];
       return { pairs: DATA[s].links.map((l) => [l.ref, l.tgt]), lowres_lags: LAGS, highres_lags: HILAGS, n_neurons: DATA[s].neurons.length };
     }
     if (path === "/unsaved") return { unsaved: 0 };
     if (path === "/stats/options") return OPTIONS;
-    if (path === "/stats/saved") return { saved: [] };
+    if (path === "/stats/saved") return { saved: Object.keys(saved).map((name) => ({ name, saved_at: "" })) };
+    if (path.startsWith("/stats/saved/")) {
+      const name = decodeURIComponent(path.split("/")[3]);
+      return { name, config: saved[name], ...runStats(saved[name]) };
+    }
     if (path === "/stats/run") return { job: jobs.push(body) - 1 };
     if (path.startsWith("/stats/run/")) return { status: "done", config: jobs[Number(path.split("/")[3])], ...runStats(jobs[Number(path.split("/")[3])]) };
     if (path === "/stats/series") {
       return Object.fromEntries(body.curves.map((c) => [c.label, Object.fromEntries(body.pairs.map((k) => {
         const [s, r, t] = k.split("|");
-        return [k, rowValue(s, Number(r), Number(t), c.segments) + (body.display?.offset ?? 0)];
+        const method = body.display?.baseline_method ?? "conv";
+        // each divisor norm halves the value, so a test sees the norms the request carried
+        const norms = (body.display?.norms ?? []).filter((n) => n !== "BASELINE").length;
+        return [k, rowValue(s, Number(r), Number(t), c.segments) * (1 + 0.2 * METHODS.indexOf(method)) / 2 ** norms + (body.display?.offset ?? 0)];
       }))]));
     }
     if (path === "/tags") {
@@ -169,5 +189,14 @@ export function makeApi() {
     });
     return out;
   };
-  return { json, stack, bin, workspaces, images, fitting, slow };
+  // a method's baseline: conv's scaled by the method's place in the list
+  const baselines = (session, method, res, segment) => {
+    const links = DATA[session].links;
+    const n = (res === "highres" ? HILAGS : LAGS).length;
+    const k = METHODS.indexOf(method);
+    const out = new Float32Array(links.length * n).fill(NaN);
+    links.forEach((l, i) => out.set(trace(session, l.ref, l.tgt, segment, res)[1].map((v) => v * (1 + 0.2 * k)), i * n));
+    return out;
+  };
+  return { json, stack, bin, baselines, workspaces, images, fitting, slow, saved, labels };
 }

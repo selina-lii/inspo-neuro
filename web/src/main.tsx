@@ -1,3 +1,4 @@
+import "./plugins";
 import { createRoot } from "react-dom/client";
 import { store } from "./core/store";
 import { App } from "./ui/App";

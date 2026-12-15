@@ -9,32 +9,24 @@ import { patchPanel } from "../../actions";
 import { newScale } from "../../statsActions";
 import type { Quat, Vec3 } from "../../core/stats";
 import { store, type SpacePanel } from "../../core/store";
-import { PanelHead } from "../map/SpacePanelNode";
-import { CcgBody } from "../panel/CcgPanel";
-import { CcgOptionsBar, DetailBody } from "../panel/DetailPanel";
-import { LegendBody } from "../panel/Legend";
-import { MetadataBody } from "../panel/Metadata";
-import { PairList } from "../panel/PairList";
-import { StripTimeline } from "../panel/StripTimeline";
-import { StatsPanel } from "../stats/StatsPanel";
+import { PanelHead } from "./PanelHead";
 import { useStore } from "../useStore";
 import { claimMenu } from "./SpaceMenu";
 import { PanelId } from "../panel/panelCcg";
-import { anchors, ports } from "./tie/portAt";
+import { clearAhead, frames, ports } from "./tie/portAt";
 import { PANEL_PX, TITLE_FONT } from "../../core/store";
 import { selected3 } from "../../core/select";
-import { pick3 } from "../../stackActions";
-import { begin, dragging, objectGesture, rayAt } from "./gesture";
+import { begin, objectGesture, rayAt } from "./gesture";
+import { click3 } from "./select3";
+import { PORT_GAP, titleK } from "./TitleBar";
+import { secondary } from "./pointer";
 import { dockedOn } from "../../core/grid";
-import { gridConfig } from "../../core/wires";
+import { gridConfig, ported } from "../../core/wires";
+import { panelKind } from "../../panelKinds";
 
 /** 3D units per panel pixel, at object size 1. */
 export { PANEL_PX };
 
-
-// the CCG panel in 3D is the extended view of a card: the plot with its controls
-const CcgExtended = () => (<><CcgOptionsBar /><CcgBody /></>);
-const BODY = { metadata: MetadataBody, legend: LegendBody, ccg: CcgExtended, details: DetailBody, timeline: StripTimeline, pairs: PairList, stats: StatsPanel };
 
 const elements = new Map<string, HTMLDivElement>();
 /** The objects whose toolbar is mounted: each stands on its object's anchor. */
@@ -43,7 +35,8 @@ export const elementFor = (id: string) => elements.get(id) ?? elements.set(id, d
 let view: { camera: Camera; host: HTMLElement; canvas: HTMLCanvasElement } | null = null;
 const ahead = new Vector3();
 
-const shown = (p: SpacePanel) => !p.closed && p.pose;
+// a module's panel stays in the workspace while the module is out, unshown
+const shown = (p: SpacePanel) => !p.closed && p.pose && panelKind(p.kind);
 const scaleOf = (p: SpacePanel) => PANEL_PX * store.get().objectScale * (p.pose?.s ?? 1);
 // a panel is laid out this many times larger and its object shrunk to match: the browser rasterises a 3D element at its
 // layout size, so magnified it would blur
@@ -80,8 +73,6 @@ export const facePanel = (id: string) => {
   patchPanel(id, { pose: { ...p.pose!, q: q.toArray() as Quat } });
 };
 
-/** Where unplaced panels go around the network's box: a column left of it, a row under it, the stats editor above. */
-const SPOT: Record<SpacePanel["kind"], "left" | "below" | "above"> = { ccg: "left", details: "left", pairs: "left", metadata: "left", timeline: "below", legend: "below", stats: "above" };
 
 export type SceneBox = { x0: number; x1: number; y0: number; y1: number; z: number };
 
@@ -104,7 +95,7 @@ export function PanelLayer({ host, box }: { host: RefObject<HTMLDivElement | nul
     const k = newScale();
     for (const p of panels.filter((q) => !q.pose)) {
       const [w, h] = [p.w * PANEL_PX * objectScale * k, (p.collapsed ? 32 : p.h) * PANEL_PX * objectScale * k];
-      const spot = SPOT[p.kind];
+      const spot = panelKind(p.kind)?.spot ?? "left";
       const x = spot === "left" ? box.x0 - 1.5 - w / 2 : box.x0 + w / 2;
       const y = spot === "above" ? at.above + h / 2 : at[spot] - h / 2;
       if (spot === "above") at.above += h + 0.5;
@@ -120,7 +111,7 @@ export function PanelLayer({ host, box }: { host: RefObject<HTMLDivElement | nul
       const k = p.pose?.s ?? newScale();
       // far enough that the panel, at the shared scale, fills about half the view
       const dist = p.h * PANEL_PX * store.get().objectScale * k * 1.6;
-      patchPanel(p.id, { summon: false, pose: { p: c.position.clone().addScaledVector(ahead, dist).toArray() as Vec3, q: c.quaternion.toArray() as Quat, s: k } });
+      patchPanel(p.id, { summon: false, pose: { p: c.position.clone().addScaledVector(ahead, clearAhead(c, dist)).toArray() as Vec3, q: c.quaternion.toArray() as Quat, s: k } });
     }
   }, [panels]);
   useFrame((st) => {
@@ -137,7 +128,7 @@ export function PanelLayer({ host, box }: { host: RefObject<HTMLDivElement | nul
       o.scale.setScalar(scaleOf(p) / RASTER);
       // a CCG panel cabled to one grid alone sits on it, above its toolbar, and goes where the grid goes
       const host = dockedOn(store.get(), p.id);
-      const a = host ? anchors.get(`grid:${host}`) : undefined;
+      const a = host ? frames.get(`grid:${host}`) : undefined;
       if (a) {
         const bar = objects.get(`bar:grid:${host}`);
         o.scale.setScalar((a.scale * PANEL_PX) / RASTER);   // at the grid's scale, so its title matches the grid's
@@ -147,12 +138,13 @@ export function PanelLayer({ host, box }: { host: RefObject<HTMLDivElement | nul
         const cfg = p.kind === "legend" && host ? gridConfig(store.get(), host) : undefined;
         const beside = cfg && dockedOn(store.get(), cfg) === host ? objects.get(cfg) : undefined;
         const x = beside ? beside.element.offsetWidth * beside.scale.x + 0.2 : 0;
-        o.position.copy(a.at).add(new Vector3(x + (o.element.offsetWidth * o.scale.x) / 2, lift, 0).applyQuaternion(a.q));
+        o.position.copy(a.corner).add(new Vector3(x + (o.element.offsetWidth * o.scale.x) / 2, lift, 0).applyQuaternion(a.q));
       }
-      // a CCG, legend or stats panel's link dot, off its top-right corner by its title row: into grids, or onto the test it edits
-      if (p.kind === "ccg" || p.kind === "legend" || p.kind === "stats") {
+      // a panel's link dot, off its top-right corner by its title row: into grids or networks, or onto the test it edits
+      if (ported(p.kind)) {
         const k = o.scale.x;
-        ports.set(`panel:${p.id}`, new Vector3((o.element.offsetWidth / 2 + 12 * RASTER) * k, (o.element.offsetHeight / 2 - 14 * RASTER) * k, 0).applyQuaternion(o.quaternion).add(o.position));
+        const head = o.element.querySelector<HTMLElement>(".space-panel-head")!;
+        ports.set(`panel:${p.id}`, new Vector3((o.element.offsetWidth / 2) * k + PORT_GAP * titleK(1), ((o.element.offsetHeight - head.offsetHeight) / 2) * k, 0).applyQuaternion(o.quaternion).add(o.position));
       }
       // CSS3D draws a panel behind the camera mirrored: hide it once the camera has passed it
       o.element.style.visibility = o.position.clone().sub(st.camera.position).dot(st.camera.getWorldDirection(ahead)) > 0.2 ? "" : "hidden";
@@ -160,7 +152,7 @@ export function PanelLayer({ host, box }: { host: RefObject<HTMLDivElement | nul
     // toolbars: a strip in the object's plane, its bottom-left on the object's top-left
     for (const [key, o] of objects) if (key.startsWith("bar:") && !bars.has(key.slice(4))) (scene.remove(o), objects.delete(key));
     for (const id of bars) {
-      const a = anchors.get(id);
+      const a = frames.get(id);
       const key = `bar:${id}`;
       let o = objects.get(key);
       if (!o) objects.set(key, (o = new CSS3DObject(elementFor(key)))), scene.add(o);
@@ -169,11 +161,11 @@ export function PanelLayer({ host, box }: { host: RefObject<HTMLDivElement | nul
         continue;
       }
       // its 11px text as tall as the object's title
-      const k = (a.scale * TITLE_FONT) / 11;
+      const k = (titleK(1) * TITLE_FONT) / 11;
       const el = o.element;
       o.quaternion.copy(a.q);
       o.scale.setScalar(k);
-      o.position.copy(a.at).add(new Vector3((el.offsetWidth * k) / 2, (el.offsetHeight * k) / 2 + 0.05, 0).applyQuaternion(a.q));
+      o.position.copy(a.corner).add(new Vector3((el.offsetWidth * k) / 2, (el.offsetHeight * k) / 2 + 0.05, 0).applyQuaternion(a.q));
       o.element.style.visibility = o.position.clone().sub(st.camera.position).dot(st.camera.getWorldDirection(ahead)) > 0.2 ? "" : "hidden";
       o.element.style.zIndex = String(Math.round(1e6 - o.position.distanceTo(st.camera.position) * 100));
     }
@@ -235,25 +227,18 @@ const SLAB = 0.12;   // its depth, in 3D units at objectScale 1
 
 /** Outside the canvas: each shown panel's content, rendered into the element its CSS3D object places. */
 export function Panels3D() {
-  const { panels } = useStore();
   const s = useStore();
-  useEffect(() => {
-    // a press on the panel's own gizmo (it has just begun a gesture) keeps the panel selected
-    const away = (e: PointerEvent) => !e.shiftKey && !dragging() && !(e.target as HTMLElement).closest?.(".panel3d") && store.get().picked3?.kind === "panel" && store.set({ picked3: null });
-    window.addEventListener("pointerdown", away);
-    return () => window.removeEventListener("pointerdown", away);
-  }, []);
-  return <>{panels.filter(shown).map((p) => createPortal(<Panel3D panel={p} picked={selected3(s, "panel", p.id)} onPick={() => pick3("panel", p.id)} />, elementFor(p.id), p.id))}</>;
+  return <>{s.panels.filter(shown).map((p) => createPortal(<Panel3D panel={p} picked={selected3(s, "panel", p.id)} />, elementFor(p.id), p.id))}</>;
 }
 
-function Panel3D({ panel, picked, onPick }: { panel: SpacePanel; picked: boolean; onPick(e: React.PointerEvent): void }) {
+function Panel3D({ panel, picked }: { panel: SpacePanel; picked: boolean }) {
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = root.current!;
     el.addEventListener("wheel", onWheel, { passive: false });   // passive React wheel handlers cannot stop a pinch zooming the page
     return () => el.removeEventListener("wheel", onWheel);
   }, []);
-  const Body = BODY[panel.kind];
+  const Body = panelKind(panel.kind)!.Body;
   // the head drags the panel through the shared transform path: a docked panel takes its grid along
   const head = {
     onPointerDown(e: React.PointerEvent) {
@@ -263,8 +248,8 @@ function Panel3D({ panel, picked, onPick }: { panel: SpacePanel; picked: boolean
     },
   };
   return (
-    <div ref={root} className={`space-panel panel3d${picked ? " picked" : ""}`} style={{ width: panel.w, height: panel.collapsed ? "auto" : panel.h, zoom: RASTER }}
-      onPointerDown={onPick}
+    <div ref={root} className={`space-panel panel3d${picked ? " picked" : ""}`} style={{ width: panel.w, height: panel.collapsed ? "auto" : panel.h, zoom: RASTER, ["--title" as string]: `${12 * titleK(store.get().objectScale * (panel.pose?.s ?? 1))}px` }}
+      onPointerDown={(e) => !secondary(e) && click3({ kind: "panel", id: panel.id })}
       onContextMenu={(e) => (e.preventDefault(), claimMenu({ kind: "panel", id: panel.id }))}>
       <PanelHead panel={panel} {...head} />
       {!panel.collapsed && <div className="space-panel-body"><PanelId.Provider value={panel.id}><Body /></PanelId.Provider></div>}

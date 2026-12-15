@@ -1,124 +1,120 @@
 // One store holds the app state; views derive from it through useSyncExternalStore.
-import type { Playback, StackLayer, Tie } from "./stack";
-import { EMPTY_STATS, type Pose, type StatsState } from "./stats";
-import type { Area, ExtendUnit, GroupMeta, LayoutKind, Link, Neuron, NeuronValues, Point, Point3, SegLinks, Segment, Selection, Shank } from "./types";
-import type { CcgGrid, PairNode, StyleNode } from "./grid";
+import type { Playback, Tie } from "./stack";
+import { EMPTY_STATS, type Pose, type Quat, type StatsState } from "./stats";
+import type { FitJobs, GroupMeta } from "./types";
+import type { SessionData } from "./session";
+import type { CcgGrid, PairNode, SortNode, StyleNode, ThinNode } from "./grid";
 import type { Wire } from "./wires";
+import { families } from "../ext";
+import type { BoardColor } from "../ui/panel/PixelBoard";
 
-export type Filters = {
-  types: Set<string>;
-  states: Set<Link["state"]>;
-  groups: Set<string>;
-  groupMode: "any" | "all";
-  rule: string;
-  confidentOnly: boolean;
-  minStrength: number;
-  onOnly: boolean;   // only links on in their map's segment
-  hideSameChannel: boolean;
-  hideSameShank: boolean;
-};
-
-/** An object in the 3D space that can be selected and deleted: a network is "main" or a copy's id; a tie is its board's id. */
-export type Picked3 = { kind: "board" | "panel" | "network" | "tie" | "grid" | "cable" | "node" | "style"; id: string };   // a cable's id: "<what>|<grid>[|<test>]", see cutCable
+/** An object in the 3D space that can be selected and deleted: a tie is its board's id. */
+export type Picked3 = { kind: "board" | "panel" | "network" | "tie" | "grid" | "cable" | "node" | "style" | "sort" | "thin"; id: string };   // a cable's id: "<what>|<grid>[|<test>]", see cutCable
 
 export type Toast = { text: string; undo?: () => void } | null;
 
-/** One map in the space: the same neurons, shown for one segment, offset from the first map. */
-export type MapInstance = { id: string; segment: string; dx: number; dy: number };
-/** A network copy in 3D: *p* is where its centre sits in the scene, *s* its own size. */
-export type NetworkCopy = { id: string; segment: string; p: [number, number, number]; s?: number };
-
-/** A panel: a React Flow node at x/y in 2D, an object at its pose in 3D; w and h, in pixels, serve both. */
-export type SpacePanel = { id: string; kind: "details" | "ccg" | "timeline" | "pairs" | "stats" | "legend" | "metadata"; x: number; y: number; w: number; h: number; auto: boolean; collapsed?: boolean; closed?: boolean; pose?: Pose; summon?: boolean; ccg?: CcgOptions; pair?: string | null };   // summon: bring it in front of the 3D camera; ccg: an added CCG panel's own options; pair: "session|ref|tgt" last clicked in a grid it configures
-
-/** How links are coloured: by type, by strength in their map's segment, by change from `a` to `b`, or by on/off in `a` vs `b`. */
-export type LinkColor = { kind: "type" | "strength" | "change" | "onoff" | "group" | "ends"; a: string; b: string };
+/** How links are coloured: by type, by strength in the network's segment, by change from `a` to `b`, or by on/off in `a` vs `b`. */
+export type LinkColor = { kind: "type" | "strength" | "change" | "onoff" | "group" | "ends" | "input"; a: string; b: string };
 
 /** What a link's dash and width stand for. */
 export type LinkEncoding = { dash: "uncertain" | "off" | "unselected" | "none"; width: "strength" | "constant"; measure: "excess" | "cs" };
 
+export type NetLayout = "physical" | "embedding" | "axes";
+
+/** Everything a network's config panel sets. */
+export type NetConfig = {
+  segment: string; layout: NetLayout; axes: { x: string; y: string }; zMetric: string; spacing: number;
+  neuronColor: string;   // 'type', 'random', 'area', 'rate:<seg>', 'ratio:<a>/<b>', 'spec:<name>', 'specv:<name>', 'place:<seg>'
+  linkColor: LinkColor; encoding: LinkEncoding; linkAlpha: number; onOnly: boolean;
+  cards: "focused" | "selected" | "shown";   // which of its pairs carry a CCG card
+  inputColors?: Record<string, string>;   // by input port
+};
+
+/** A neuron network: the pairs cabled into it, a layer per session they span. *p* is its centre in the scene. */
+export type Network = { id: string; label?: string; p: [number, number, number]; q?: Quat; s?: number; config: NetConfig; summon?: boolean; solo?: string };   // summon: bring it in front of the camera; solo: the one session layer shown
+
+/** A panel in 3D at its pose; w and h in pixels. */
+export type SpacePanel = { id: string; kind: string; w: number; h: number; collapsed?: boolean; closed?: boolean; pose?: Pose; summon?: boolean; ccg?: CcgOptions; pair?: string | null; board?: { session?: string; color: BoardColor; win?: number }; ext?: Record<string, Record<string, unknown>> };   // summon: bring it in front of the camera; ccg: an added CCG panel's own options; pair: "session|ref|tgt" last clicked in a grid it configures
+
+export const CORE_METHODS = ["conv", "tailed", "global", "jitter"] as const;
+export type BaselineMethod = string;   // a core method, a module's, or none: no strength, nothing loaded for it
+
+/** The method picker's list: the core methods, every module's, then none. */
+export const baselineMethods = (): BaselineMethod[] => [...CORE_METHODS, ...families().flatMap((f) => f.ids), "none"];
+
 /** The CCG plot's options, as in the Qt panel; `norms` follow NeuroPy's NormalizeBy names and order. */
 export type CcgOptions = {
-  res: "lowres" | "highres"; baseline: boolean; acgRef: boolean; acgTgt: boolean; fit: boolean; line: boolean; window: boolean;
+  res: "lowres" | "highres"; ccg: boolean; baseline: boolean; acgRef: boolean; acgTgt: boolean; fit: boolean; line: boolean; window: boolean;
+  method?: BaselineMethod;   // whose baseline the CCG draws: the Qt panel's methods; conv when unset
   p: boolean; pc: boolean; wf: boolean; jitter: boolean; norms: string[];
   extend: string;   // '' = the stored CCG; else '<name>|<window_ms>|<bin_ms>|<segment>' of a stored extend unit
+  ratio: number;   // plot width over height, for the panel and its grid's cards
+  trendLine: boolean;   // a stats card's fitted line, dashed
+  labelPeak?: boolean;   // a click on a pair's plot or card sets its peak's centre, the next its edge
+  hideZero?: boolean;   // the dashed line at 0 ms
+  xlim?: [number | null, number | null];   // the lags (ms) the plot and its grids' cards show and scale to, null an open end
+  colors?: Record<string, string>;   // per part (an option's key, or "ccg" / "zero"): its colour over the default
+  randomColors?: boolean;   // every curve and part a colour of its own, the same each draw
+  cs?: CsSettings;   // how strength is measured; unset fields keep NeuroPy's DisplayConfig defaults
+  ext?: Record<string, Record<string, unknown>>;   // each module's own options, by its id; kept when it is absent
 };
+
+/** Connection-strength settings, named as NeuroPy's DisplayConfig fields so they pass to it as they are. */
+export type CsSettings = { cs_metric?: "STG" | "JBSI"; test_window?: [number, number]; cs_nonneg?: boolean; cs_offzero?: boolean; cs_tail_extend?: string };
+
+/** What is in focus: a pair or a neuron of a session, clicked on network *net* when it came from one. */
+export type Focus = { kind: "pair"; session: string; ref: number; tgt: number; net?: string } | { kind: "neuron"; session: string; idx: number; net?: string } | null;
 
 export type State = {
   project: string | null;
   projects: string[];
+  projectLabels: Record<string, string>;   // display name per project folder
   workspace: string | null;   // the named arrangement of the project's space that is open
   workspaces: string[];
   picker: boolean;   // the project picker is up over an open project
+  tool: string | null;   // the module whose launch screen is up
   sessions: string[];
-  session: string | null;
   pairGroups: string[];
   neuronGroups: string[];
   groupMeta: Record<string, GroupMeta>;
   pairOrder: "strength" | "ref" | "type";   // the pair list's order, which the arrow keys step through
-  neurons: Neuron[];
-  links: Link[];
-  shanks: Shank[];
-  segments: Segment[];
-  bounds: [number, number];
-  themes: Record<string, [number, number, string][]>;
-  extendUnits: ExtendUnit[];   // epoch themes (paradigm, brain states…) as the Qt time slider has them
+  data: Record<string, SessionData>;   // per session, loaded the first time anything shows it
+  missingFits: string[];   // "session|segment" peak-fit blocks a view asked for that aren't stored, until the viewer answers
+  fitJobs: FitJobs | null;   // blocks the server is fitting
+  tracesLoaded: number;   // bumped as CCG traces land in io/traces, which holds them outside the store
   shownThemes: string[];
-  segLinks: Record<string, SegLinks>;   // per segment, loaded on first use
-  neuronValues: NeuronValues | null;
-  overview: boolean;   // the 2D overview map in the corner
   cables: boolean;
-  sweep: { on: boolean; open: Set<number> };   // minesweeper mode: each clicked neuron opens its neighbours too
-  networks: NetworkCopy[];   // extra copies of this session's network in 3D, each showing one segment
+  sweep: { on: boolean; open: Set<string> };   // minesweeper mode, "session|idx": each clicked neuron opens its neighbours too
+  networks: Network[];
   objectScale: number;   // size of the objects placed in 3D (boards, panels, CCG cards), together
   cardScale: number;   // the CCG cards' own size, on top of objectScale
-  ties: Tie[];   // stats boards cabled to a network: the network grows into the test's session stack
-  wires: Wire[];   // the stored cables: grids' sources, configs, legends and styles, networks' inputs
-  stack: Record<string, StackLayer>;   // per session, a stack layer's data, fetched once
-  stackCards: "picked" | "all";   // on a stack, overlay cards for the picked pair or every pair in the test
+  ties: Tie[];   // stats boards cabled into a network: its input is the test's pairs
+  wires: Wire[];   // the stored cables: grids' sources, configs, legends and styles, networks' inputs and panels
+  stackCards: "picked" | "all";   // on a tied network, overlay cards for the picked pair or every pair in the test
   playback: Playback | null;
-  pickCard: StackLayer | null;   // the picked stats dot's pair across the test's rows, fetched alone for its card
   picked3: Picked3 | null;   // the object selected in 3D: what Delete removes
   gizmo: boolean;   // the selection carries its transform gizmo: G toggles it
   more3: Picked3[];   // the rest of a shift-click selection; picked3 leads it
-  mainHidden: boolean;
-  mainAt: [number, number, number];   // the open session's network, moved from where its layout puts it
   grids: CcgGrid[];   // CCG grids placed in 3D
-  pairNodes: PairNode[];   // pair sources cabled to grids
+  pairNodes: PairNode[];   // pair sources cabled to grids and networks
   picks: Record<string, string[]>;   // per pair node, the pairs its pick resolved to
   styleNodes: StyleNode[];   // curve styles cabled to grids
-  tieOnAdd: boolean;   // a stats test added to the space brings in its sessions' networks: its board is tied to the main network
-  thumbs: "focused" | "selected" | "shown";   // which pairs carry a CCG card in 3D
+  thinNodes: ThinNode[];   // spike thinning cabled to grids
+  sortNodes: SortNode[];   // sorters cabled to grids
+  tieOnAdd: boolean;   // a stats test added to the space brings in its networks: a network of its own, tied to its board
   unsaved: number;   // edits the server holds in memory, not yet written
-  linkAlpha: number;   // multiplies every link's opacity
-  neuronColor: string;   // 'type', 'area', 'rate:<seg>', 'ratio:<a>/<b>', 'spec:<name>', 'specv:<name>', 'place:<seg>'
-  linkColor: LinkColor;
-  encoding: LinkEncoding;
-  maps: MapInstance[];
-  activeMap: string;   // the map the time slider, the CCG plot and the filters follow
   panels: SpacePanel[];
   ccg: CcgOptions;
-  spacing: number;   // how far neurons that share a shank or a site fan apart
-  layout: LayoutKind;
-  axes: { x: string; y: string };
-  positions: Point[];
-  areas: Area[];
-  view: "2d" | "3d";
-  zMetric: string;
-  embedding3: Point3[] | null;   // the 3D t-SNE of the open session, fetched when the 3D embedding is first shown
-  traces: string | null;   // '<session>:<segment>' whose CCG traces are in memory
-  filters: Filters;
-  selection: Selection;
+  selection: { neurons: Set<string>; links: Set<string> };   // "session|idx" and "session|ref|tgt"
   cells: Set<string>;   // grid cells picked with shift or ⌘, "session|ref|tgt": hotkeys act on them
-  focus: { kind: "pair"; ref: number; tgt: number } | { kind: "neuron"; idx: number } | null;
-  fitProgress: { done: number; total: number; running: boolean } | null;
+  focus: Focus;
+  ext: Record<string, Record<string, unknown>>;   // each module's own app state, by its id
   toast: Toast;
+  labelDraft: { key: string; center: number } | null;   // a peak label's centre, awaiting its edge
   busy: string | null;
   error: string | null;
   stats: StatsState;
 };
-
-export const ALL_TYPES = ["E PYR→PYR", "E PYR→INT", "I INT→INT", "I INT→PYR"];
 
 /** An object's title text in world units at scale 1 (0.24-high label lines, the font 0.72 of that): every title matches it. */
 export const TITLE_FONT = 0.24 * 0.72;
@@ -126,44 +122,44 @@ export const TITLE_FONT = 0.24 * 0.72;
 /** World units per panel pixel in 3D: a panel's 12px title as tall as an object's. */
 export const PANEL_PX = TITLE_FONT / 12;
 
-export const DEFAULT_CCG: CcgOptions = { res: "highres", baseline: true, acgRef: false, acgTgt: false, fit: true, line: false, window: true, p: false, pc: false, wf: false, jitter: false, norms: [], extend: "" };
+export const DEFAULT_CCG: CcgOptions = { res: "highres", ccg: true, baseline: true, acgRef: false, acgTgt: false, fit: true, line: false, window: true, p: false, pc: false, wf: false, jitter: false, norms: [], extend: "", ratio: 380 / 220, trendLine: false };
 
 /** A CCG panel's options: the first panel's are the app's own, an added panel keeps its own; a gone panel gives the defaults. */
 export const panelCcg = (s: State, id: string): CcgOptions => (id === "ccg" ? s.ccg : s.panels.find((p) => p.id === id)?.ccg ?? DEFAULT_CCG);
 
+export const DEFAULT_NET: NetConfig = {
+  segment: "all", layout: "physical", axes: { x: "rate", y: "out strength" }, zMetric: "log rate", spacing: 1, neuronColor: "type",
+  linkColor: { kind: "type", a: "pre", b: "maze" }, encoding: { dash: "uncertain", width: "strength", measure: "excess" }, linkAlpha: 1, onOnly: false, cards: "selected",
+};
+
 export const DEFAULT_PANELS: SpacePanel[] = [
-  { id: "ccg", kind: "ccg", x: 0, y: 0, w: 440, h: 330, auto: true },
-  { id: "details", kind: "details", x: 0, y: 0, w: 430, h: 760, auto: true },
-  { id: "timeline", kind: "timeline", x: 0, y: 0, w: 1300, h: 250, auto: true },
-  { id: "pairs", kind: "pairs", x: 0, y: 0, w: 330, h: 760, auto: true },
-  { id: "stats", kind: "stats", x: 0, y: 0, w: 760, h: 520, auto: true, collapsed: true },
-  { id: "legend", kind: "legend", x: 0, y: 0, w: 560, h: 150, auto: true },
-  { id: "metadata", kind: "metadata", x: 0, y: 0, w: 300, h: 150, auto: true, collapsed: true },
+  { id: "ccg", kind: "ccg", w: 440, h: 330 },
+  { id: "details", kind: "details", w: 430, h: 760 },
+  { id: "pairs", kind: "pairs", w: 330, h: 760 },
+  { id: "stats", kind: "stats", w: 760, h: 520, collapsed: true },
+  { id: "legend", kind: "legend", w: 560, h: 150 },
+  { id: "metadata", kind: "metadata", w: 300, h: 150, collapsed: true },
+  { id: "board", kind: "board", w: 400, h: 480, closed: true },
 ];
 
-const initial: State = {
+export const initial: State = {
   project: null,
   projects: [],
+  projectLabels: {},
   workspace: null,
   workspaces: [],
   picker: false,
+  tool: null,
   sessions: [],
-  session: null,
   pairGroups: [],
   neuronGroups: [],
   groupMeta: {},
   pairOrder: "strength",
-  neurons: [],
-  links: [],
-  shanks: [],
-  segments: [],
-  bounds: [0, 1],
-  themes: {},
-  extendUnits: [],
+  data: {},
+  missingFits: [],
+  fitJobs: null,
+  tracesLoaded: 0,
   shownThemes: ["paradigm", "brainstates"],
-  segLinks: {},
-  neuronValues: null,
-  overview: false,
   cables: true,
   sweep: { on: false, open: new Set() },
   networks: [],
@@ -171,10 +167,8 @@ const initial: State = {
   cardScale: 1,
   ties: [],
   wires: [],
-  stack: {},
   stackCards: "picked",
   playback: null,
-  pickCard: null,
   picked3: null,
   gizmo: false,
   more3: [],
@@ -182,34 +176,18 @@ const initial: State = {
   pairNodes: [],
   picks: {},
   styleNodes: [],
-  mainHidden: false,
-  mainAt: [0, 0, 0],
+  thinNodes: [],
+  sortNodes: [],
   tieOnAdd: true,
-  thumbs: "selected",
   unsaved: 0,
-  linkAlpha: 1,
-  neuronColor: "type",
-  linkColor: { kind: "type", a: "pre", b: "maze" },
-  encoding: { dash: "uncertain", width: "strength", measure: "excess" },
-  maps: [{ id: "m0", segment: "all", dx: 0, dy: 0 }],
-  activeMap: "m0",
   panels: DEFAULT_PANELS,
   ccg: DEFAULT_CCG,
-  spacing: 1,
-  layout: "physical",
-  axes: { x: "rate", y: "out strength" },
-  positions: [],
-  areas: [],
-  view: "3d",   // the 2D map is hidden for now
-  zMetric: "log rate",
-  embedding3: null,
-  traces: null,
-  filters: { types: new Set(ALL_TYPES), states: new Set(["sel"]), groups: new Set(), groupMode: "any", rule: "", confidentOnly: false, minStrength: 0, onOnly: false, hideSameChannel: false, hideSameShank: false },
   selection: { neurons: new Set(), links: new Set() },
   cells: new Set(),
   focus: null,
-  fitProgress: null,
+  ext: {},
   toast: null,
+  labelDraft: null,
   busy: null,
   error: null,
   stats: EMPTY_STATS,
@@ -235,14 +213,15 @@ export class Store {
     this.set({ stats: { ...this.state.stats, ...patch } });
   }
 
-  setFilters(patch: Partial<Filters>): void {
-    this.set({ filters: { ...this.state.filters, ...patch } });
-  }
 }
 
 export const store = new Store();
 
-export const activeSegment = (s: State): string => s.maps.find((m) => m.id === s.activeMap)?.segment ?? "all";
+/** The network a focus came from, else none. */
+export const focusNet = (s: State): Network | undefined => (s.focus?.net ? s.networks.find((n) => n.id === s.focus!.net) : undefined);
+
+/** The segment the focused pair is shown in: its network's. */
+export const focusSegment = (s: State): string => focusNet(s)?.config.segment ?? "all";
 
 // a hot-swapped store would split the app between two states: reload the page instead
 if (import.meta.hot) import.meta.hot.accept(() => window.location.reload());

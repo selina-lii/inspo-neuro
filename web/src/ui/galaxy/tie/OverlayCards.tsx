@@ -1,76 +1,83 @@
-// Overlay CCG cards on a tied stack: one billboard per pair beside its link on its session's layer, one curve per test row
-// that holds the pair (row colours, the CCG panel's norms). During playback the current row's curve is bold.
+// Overlay CCG cards on a tied network: one billboard per pair beside its link on its session's layer, one curve per test
+// row that holds the pair (row colours, the CCG panel's norms). During playback the current row's curve is bold.
 import { useFrame, useThree } from "@react-three/fiber";
-import { useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { type CanvasTexture, Vector3, type Group } from "three";
-import type { CcgOptions } from "../../../core/store";
-import { rowsWithPair, rowTrace, type StackRow, type Tie } from "../../../core/stack";
+import { splitPair } from "../../../core/session";
+import { store, type CcgOptions } from "../../../core/store";
+import { rowsWithPair, type StackRow } from "../../../core/stack";
 import type { Trace } from "../../../core/types";
+import { holdTraces, pairTrace, type Res } from "../../../io/traces";
 import { stackOf } from "../../../stackActions";
 import { useStore } from "../../useStore";
+import { useSessions } from "../../useSessions";
 import { ccgTexture, useDrawn } from "../ccgTexture";
 import { curve, SEGMENTS } from "../curve";
-import { layerShift, type DrawnLayer } from "./Stack";
-import { anchors } from "./portAt";
+import type { DrawnLayer } from "../network/NetworkObject";
+import { frames } from "./portAt";
 import { useNear } from "../useNear";
 
 const SIZE = { w: 2.6, h: 1.5 };
 
+type Curve = { row: StackRow; trace: Trace };
+
 /** A pair's curves, one per row, on the CCG panel's plot; the playing row is bold. */
-const drawOverlay = (curves: { row: StackRow; trace: Trace; width?: number; alpha?: number }[], title: string, bold: string | null, picked: boolean, options: CcgOptions, near = 0, ylim?: [number, number]): CanvasTexture =>
-  ccgTexture({ curves: curves.map(({ row, trace, width, alpha }) => ({ trace, color: row.color, name: row.name, base: row.color, bold: bold === row.name, faint: bold !== null && bold !== row.name, width, alpha })), fitScale: null, options, title, ylim }, picked, near);
+const drawOverlay = (curves: Curve[], title: string, bold: string | null, picked: boolean, options: CcgOptions, near = 0): CanvasTexture =>
+  ccgTexture({ curves: curves.map(({ row, trace }) => ({ trace, color: row.color, name: row.name, base: row.color, bold: bold === row.name, faint: bold !== null && bold !== row.name })), fitScale: null, options, title }, picked, near);
 
-type CardSpec = { key: string; layer: DrawnLayer; ref: number; tgt: number; at: Vector3; side: Vector3; curves: { row: StackRow; trace: Trace }[]; picked: boolean };
+type CardSpec = { key: string; layer: DrawnLayer; ref: number; tgt: number; at: Vector3; side: Vector3; curves: Curve[]; picked: boolean };
 
-export function OverlayCards({ tie, layers, anchor, dark }: { tie: Tie; layers: DrawnLayer[]; anchor: { p: [number, number, number]; s: number }; dark: boolean }) {
+/** A pair's curve per row of *board* that holds it; *res* the board's. */
+function rowCurves(board: string, pair: string, d: DrawnLayer["d"] | undefined): Curve[] {
+  const st = stackOf(board);
+  const { stats, ccg } = store.get();
+  if (!st || !d) return [];
+  const [, ref, tgt] = splitPair(pair);
+  return rowsWithPair(st.result, stats.values, pair).flatMap((i) => {
+    const trace = pairTrace(d, st.rows[i]!.segments, ref, tgt, st.result.resolution as "lowres" | "highres", ccg.norms, ccg.method);
+    return trace ? [{ row: st.rows[i]!, trace }] : [];
+  });
+}
+
+export function OverlayCards({ board, layers, dark }: { board: string; layers: DrawnLayer[]; dark: boolean }) {
   const s = useStore();
-  const st = stackOf(tie.board);
+  const st = stackOf(board);
   const pickPair = s.stats.pick.pair;
-  const bold = s.playback?.board === tie.board && st ? st.rows[s.playback.row]?.name ?? null : null;
-  const cards = useMemo<CardSpec[]>(() => {
+  const bold = s.playback?.board === board && st ? st.rows[s.playback.row]?.name ?? null : null;
+  const pairs = useMemo(() => {
     if (!st) return [];
     const { values } = s.stats;
-    const pairs = s.stackCards === "all" ? [...new Set(st.result.rows.flatMap((r) => r.ids.map((id) => values[id]?.pair).filter((p): p is string => Boolean(p))))]
+    return s.stackCards === "all" ? [...new Set(st.result.rows.flatMap((r) => r.ids.map((id) => values[id]?.pair).filter((p): p is string => Boolean(p))))]
       : pickPair && rowsWithPair(st.result, values, pickPair).length ? [pickPair] : [];
-    return pairs.flatMap((pair) => {
-      const [session, r, t] = pair.split("|");
-      const [ref, tgt] = [Number(r), Number(t)];
-      const layer = layers.find((l) => l.session === session);
-      const [a, b] = [layer?.pts[ref], layer?.pts[tgt]];
-      if (!layer?.data || !a || !b) return [];
-      const curves = rowsWithPair(st.result, values, pair).flatMap((i) => {
-        const trace = rowTrace(layer.data!, st.rows[i]!, ref, tgt, s.ccg.norms, st.result.resolution);
-        return trace ? [{ row: st.rows[i]!, trace }] : [];
-      });
-      if (!curves.length) return [];
-      const line = curve(new Vector3(a.x, a.y, a.z), new Vector3(b.x, b.y, b.z));
-      const mid = line[SEGMENTS / 2]!;
-      const side = mid.clone().sub(line[0]!.clone().add(line[SEGMENTS]!).multiplyScalar(0.5)).normalize();
-      return [{ key: pair, layer, ref, tgt, at: mid, side: side.lengthSq() ? side : new Vector3(0, 1, 0), curves, picked: pair === pickPair }];
-    });
-  }, [st?.result, st?.rows, layers, s.stackCards, pickPair, s.stats.values, s.ccg.norms]);
-  // cards on the layers a board brought in move with the board; the open session's stay with its network
-  const shift = layerShift(s, tie, anchor.s);
-  return (
-    <group position={anchor.p} scale={anchor.s}>
-      {cards.map((c) => (
-        <group key={c.key} position={c.layer.session === s.session ? [0, 0, 0] : shift}>
-          <OverlayCard card={c} bold={bold} dark={dark} scale={s.objectScale * s.cardScale} />
-        </group>
-      ))}
-    </group>
-  );
+  }, [st?.result, s.stackCards, pickPair, s.stats.values]);
+  const segments = [...new Set(st?.rows.flatMap((r) => r.segments) ?? [])];
+  const sessions = [...new Set(pairs.map((p) => p.split("|")[0]!))];
+  useEffect(() => holdTraces(sessions.flatMap((session) => segments.map((seg): [string, string, Res] => [session, seg, st!.result.resolution as Res]))),
+    [sessions.join(), segments.join(), st?.result.resolution]);
+  const cards = useMemo<CardSpec[]>(() => pairs.flatMap((pair) => {
+    const [session, ref, tgt] = splitPair(pair);
+    const layer = layers.find((l) => l.session === session);
+    const [a, b] = [layer?.rest[ref], layer?.rest[tgt]];
+    if (!layer || !a || !b) return [];
+    const curves = rowCurves(board, pair, layer.d);
+    if (!curves.length) return [];
+    const line = curve(new Vector3(a.x, a.y, a.z), new Vector3(b.x, b.y, b.z));
+    const mid = line[SEGMENTS / 2]!;
+    const side = mid.clone().sub(line[0]!.clone().add(line[SEGMENTS]!).multiplyScalar(0.5)).normalize();
+    return [{ key: pair, layer, ref, tgt, at: mid, side: side.lengthSq() ? side : new Vector3(0, 1, 0), curves, picked: pair === pickPair }];
+  }), [pairs, layers, pickPair, s.ccg.norms, s.tracesLoaded]);
+  return <>{cards.map((c) => <OverlayCard key={c.key} card={c} bold={bold} dark={dark} scale={s.objectScale * s.cardScale} />)}</>;
 }
 
 function OverlayCard({ card, bold, dark, scale }: { card: CardSpec; bold: string | null; dark: boolean; scale: number }) {
   const options = useStore().ccg;
   const group = useRef<Group>(null);
   const camera = useThree((t) => t.camera);
-  const a = card.layer.neurons[card.ref];
-  const b = card.layer.neurons[card.tgt];
+  const a = card.layer.d.neurons[card.ref];
+  const b = card.layer.d.neurons[card.tgt];
   const near = useNear(group, SIZE.w * scale);
-  const [texture] = useDrawn(useMemo(() => [drawOverlay(card.curves, `${card.layer.session} #${a?.id} → #${b?.id}`, bold, card.picked, options, near)],
-    [card.curves, bold, card.picked, dark, a?.id, b?.id, card.layer.session, options, near]));
+  const [texture] = useDrawn(() => [drawOverlay(card.curves, `${card.layer.session} #${a?.id} → #${b?.id}`, bold, card.picked, options, near)],
+    [card.curves, bold, card.picked, dark, a?.id, b?.id, card.layer.session, options, near]);
   const [w, h] = [SIZE.w * scale, SIZE.h * scale];
   const pos = useMemo(() => card.at.clone().addScaledVector(card.side, h * 0.6 + 0.3), [card.at, card.side, h]);
   useFrame(() => group.current?.quaternion.copy(camera.quaternion));   // a billboard: always faces the viewer
@@ -89,26 +96,26 @@ export function PickCard({ dark }: { dark: boolean }) {
   const s = useStore();
   const group = useRef<Group>(null);
   const camera = useThree((t) => t.camera);
-  const layer = s.pickCard;
-  const board = layer?.want?.split("|")[1] ?? "";
-  const st = layer ? stackOf(board) : null;
-  const [, r, t] = (s.stats.pick.pair ?? "").split("|");
-  const curves = useMemo(() => (layer && st && s.stats.pick.pair ? rowsWithPair(st.result, s.stats.values, s.stats.pick.pair).flatMap((i) => {
-    const trace = rowTrace(layer, st.rows[i]!, Number(r), Number(t), s.ccg.norms, st.result.resolution);
-    return trace ? [{ row: st.rows[i]!, trace }] : [];
-  }) : []), [layer, st?.result, s.stats.pick.pair, s.ccg.norms]);
-  const [a, b] = [layer?.neurons[Number(r)], layer?.neurons[Number(t)]];
-  const [texture] = useDrawn(useMemo(() => (curves.length ? [drawOverlay(curves, `${layer!.session} #${a?.id} → #${b?.id}`, null, true, s.ccg)] : []), [curves, dark, s.ccg]));
+  const pair = s.stats.pick.pair;
+  const [session, ref, tgt] = pair ? splitPair(pair) : ["", 0, 0];
+  const board = pair ? s.stats.boards.find((b) => !s.ties.some((t) => t.board === b.id) && stackOf(b.id) && rowsWithPair(stackOf(b.id)!.result, s.stats.values, pair).length)?.id : undefined;
+  const st = board ? stackOf(board) : null;
+  const segments = [...new Set(st?.rows.flatMap((r) => r.segments) ?? [])];
+  useSessions(board ? [session] : [], segments, { traces: st ? [st.result.resolution as Res] : [] });
+  const d = s.data[session];
+  const curves = useMemo(() => (board && pair ? rowCurves(board, pair, d) : []), [board, pair, d, s.ccg.norms, s.tracesLoaded]);
+  const [a, b] = [d?.neurons[ref], d?.neurons[tgt]];
+  const [texture] = useDrawn(() => (curves.length ? [drawOverlay(curves, `${session} #${a?.id} → #${b?.id}`, null, true, s.ccg)] : []), [curves, dark, s.ccg]);
   const scale = s.objectScale * s.cardScale * 1.6;
   const [w, h] = [SIZE.w * scale, SIZE.h * scale];
   useFrame(() => {
     const g = group.current;
-    const at = anchors.get(board)?.at;
+    const at = board ? frames.get(`board:${board}`)?.corner : undefined;
     if (!g || !at) return;
     g.quaternion.copy(camera.quaternion);
     g.position.copy(at).add(new Vector3(-w / 2 - 0.4, h / 2 + 0.6, 0).applyQuaternion(camera.quaternion));
   });
-  if (!texture || s.ties.some((x) => x.board === board)) return null;
+  if (!texture) return null;
   return (
     <group ref={group} renderOrder={4}>
       <mesh>

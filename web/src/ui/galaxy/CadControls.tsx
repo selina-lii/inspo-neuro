@@ -16,8 +16,8 @@ export type CadHandle = {
   view(dir: Vector3, up: Vector3): void;
   /** Bring `at` to the middle of the view from where the camera looks now, near enough to see `size`. */
   center(at: Vector3, size: number): void;
-  /** Look straight at `center` from `normal`'s side, far enough to see `size`. */
-  look(center: Vector3, normal: Vector3, up: Vector3, size: number): void;
+  /** Look straight at `center` from `normal`'s side, near enough that a `size` × `height` face fills 90% of the view. */
+  look(center: Vector3, normal: Vector3, up: Vector3, size: number, height?: number): void;
 };
 
 type Mode = "rotate" | "pan" | "zoom";
@@ -42,18 +42,24 @@ export function CadControls({ ref }: { ref?: Ref<CadHandle> }) {
       tween.current = { t0: performance.now(), p0: camera.position.clone(), p1: pos, q0: camera.quaternion.clone(), q1, c0: target.clone(), c1: center.clone(), up: up.clone() };
     };
     const distFor = (radius: number) => radius / Math.sin(((camera as PerspectiveCamera).fov * Math.PI) / 360);
+    // whichever of width and height is tighter on screen spans *share* of it
+    const fillDist = (w: number, h: number, share: number) => {
+      const cam = camera as PerspectiveCamera;
+      const t = Math.tan((cam.fov * Math.PI) / 360);
+      return Math.max(h / 2 / t, w / 2 / (t * cam.aspect)) / share;
+    };
     return {
       target,
       update: () => camera.lookAt(target),
       view: (dir, up) => goTo(target.clone().addScaledVector(dir.clone().normalize(), camera.position.distanceTo(target)), target, up),
       center: (at, size) => goTo(at.clone().addScaledVector(camera.position.clone().sub(target).normalize(), distFor(size / 2) * 1.2), at, camera.up.clone(), false),
-      look: (center, normal, up, size) => goTo(center.clone().addScaledVector(normal.clone().normalize(), distFor(size / 2) * 1.1), center, up, false),
+      look: (center, normal, up, size, height = size) => goTo(center.clone().addScaledVector(normal.clone().normalize(), fillDist(size, height, 0.9)), center, up, false),
     };
   }, [camera, scene, target]);
   useImperativeHandle(ref, () => handle, [handle]);
   // the gizmo and anything else that asks for the default controls find this one
   useEffect(() => set({ controls: handle as never }), [handle, set]);
-  useEffect(() => void (import.meta.env.DEV && Object.assign(window, { neuromapCamera: camera, neuromapView: handle })), [camera, handle]);
+  useEffect(() => void (import.meta.env.DEV && Object.assign(window, { neuromapCamera: camera, neuromapView: handle, neuromapScene: scene })), [camera, handle, scene]);
 
   useFrame(() => {
     const tw = tween.current;
@@ -130,6 +136,7 @@ export function CadControls({ ref }: { ref?: Ref<CadHandle> }) {
       if (e.button === 1) e.preventDefault();
     };
     const onMove = (e: PointerEvent) => {
+      if (press && e.buttons === 0) press = null;
       if (!press || press.moved || Math.hypot(e.clientX - press.x, e.clientY - press.y) < START_PX) return;
       press.moved = true;
       if (dragging()) return;
@@ -168,6 +175,8 @@ export function CadControls({ ref }: { ref?: Ref<CadHandle> }) {
       target.add(step);
     };
     const onMenu = (e: Event) => e.preventDefault();
+    const drop = () => void (press = null);
+    window.addEventListener("blur", drop);
     el.addEventListener("pointerdown", onDown);
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
@@ -179,6 +188,7 @@ export function CadControls({ ref }: { ref?: Ref<CadHandle> }) {
       window.removeEventListener("pointerup", onUp);
       el.removeEventListener("wheel", onWheel);
       el.removeEventListener("contextmenu", onMenu);
+      window.removeEventListener("blur", drop);
     };
   }, [camera, gl, scene, target]);
 

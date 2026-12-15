@@ -1,18 +1,23 @@
-// The shown pairs as a list, the Qt review loop: ↑/↓ (or k/j) step through it, a group's hotkey tags the focused pair.
-import { useEffect, useMemo, useRef } from "react";
-import { focusPair } from "../../actions";
+// A network's pairs as a list, the Qt review loop: ↑/↓ (or k/j) step through it, a group's hotkey tags the focused pair.
+import { useContext, useEffect, useMemo, useRef } from "react";
+import { focusPair, netList, netSessions } from "../../actions";
 import { TYPE_COLORS } from "../../core/colors";
-import { visibleLinks } from "../../core/derive";
-import { orderedPairs } from "../../core/pairs";
 import { store } from "../../core/store";
+import { panelNet } from "../../core/wires";
 import { useStore } from "../useStore";
+import { useSessions } from "../useSessions";
+import { PanelId } from "./panelCcg";
 
 const WINDOW = 120;   // rows drawn around the focused pair; the rest stay virtual
 
 export function PairList() {
   const s = useStore();
-  const list = useMemo(() => orderedPairs(visibleLinks(s.links, s.filters, s.neurons), s.neurons, s.pairOrder), [s.links, s.filters, s.neurons, s.pairOrder]);
-  const at = s.focus?.kind === "pair" ? list.findIndex((l) => s.focus?.kind === "pair" && l.ref === s.focus.ref && l.tgt === s.focus.tgt) : -1;
+  const net = panelNet(s, useContext(PanelId));
+  useSessions(net ? netSessions(net) : []);
+  const list = useMemo(() => netList(net), [net, s.data, s.pairOrder, s.wires, s.ties, s.picks, s.grids, s.selection]);
+  const f = s.focus?.kind === "pair" ? s.focus : null;
+  const many = new Set(list.map((x) => x.session)).size > 1;
+  const at = f ? list.findIndex((x) => x.session === f.session && x.link.ref === f.ref && x.link.tgt === f.tgt) : -1;
   const start = Math.max(0, Math.min(at - WINDOW / 2, list.length - WINDOW));
   const rows = list.slice(start, start + WINDOW);
   const focusedRef = useRef<HTMLButtonElement>(null);
@@ -29,6 +34,7 @@ export function PairList() {
   }, [at]);
   const hotkeys = Object.entries(s.groupMeta).filter(([, m]) => m.hotkey).sort((a, b) => a[1].hotkey.localeCompare(b[1].hotkey));
 
+  if (!net) return <div className="empty">Cable a network into this list to step through its pairs.</div>;
   return (
     <div className="pairlist">
       <div className="row wrap">
@@ -53,12 +59,13 @@ export function PairList() {
       )}
       <div className="pairrows">
         {start > 0 && <div className="muted">… {start} above</div>}
-        {rows.map((l, i) => {
+        {rows.map(({ session, link: l }, i) => {
           const focused = start + i === at;
+          const d = s.data[session]!;
           return (
-            <button key={`${l.ref}-${l.tgt}`} ref={focused ? focusedRef : undefined} className={`pairrow${focused ? " on" : ""} ${l.state}`} onClick={() => focusPair(l.ref, l.tgt)}>
+            <button key={`${session}|${l.ref}-${l.tgt}`} ref={focused ? focusedRef : undefined} className={`pairrow${focused ? " on" : ""} ${l.state}`} onClick={() => focusPair(session, l.ref, l.tgt, net)}>
               <i style={{ background: TYPE_COLORS[l.type] }} />
-              <span>#{s.neurons[l.ref]?.id}→#{s.neurons[l.tgt]?.id}</span>
+              <span>{many ? `${session} ` : ""}#{d.neurons[l.ref]?.id}→#{d.neurons[l.tgt]?.id}</span>
               <span className="grow chips-inline">
                 {l.groups.filter((g) => !g.startsWith("__")).slice(0, 3).map((g) => (   // "__" groups are the GUI's own bookkeeping
                   <em key={g} style={{ background: s.groupMeta[g]?.color || undefined }}>{g}</em>

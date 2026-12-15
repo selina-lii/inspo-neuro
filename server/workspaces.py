@@ -13,12 +13,12 @@ router = APIRouter(prefix='/api/workspaces')
 def _path(name: str):
     if not name.strip() or name.startswith('.'):
         raise HTTPException(400, f'bad workspace name {name!r}')
-    return state_json(project(), f'workspaces/{name}')
+    return state_json(project(wait=False), f'workspaces/{name}')
 
 
 @router.get('')
 def names():
-    p = project()
+    p = project(wait=False)
     folder = STATE_DIR / p.name / 'workspaces'
     legacy = state_json(p, 'stats_workspace')
     if not folder.exists() and legacy.exists():   # the stats workspace this replaced opens as the first one
@@ -41,7 +41,7 @@ KEEP_DAYS = 3
 def _daily_backup(name: str):
     """Before the day's first overwrite, keep the workspace as it was; the latest few days stay."""
     path = _path(name)
-    folder = STATE_DIR / project().name / 'backups' / 'workspaces' / 'daily' / name
+    folder = STATE_DIR / project(wait=False).name / 'backups' / 'workspaces' / 'daily' / name
     today = folder / f'{time.strftime("%Y%m%d")}.json'
     if not path.exists() or today.exists():
         return
@@ -54,7 +54,7 @@ def _daily_backup(name: str):
 @router.put('/{name}')
 def write(name: str, doc: dict = Body(...)):
     _daily_backup(name)
-    update_state_json(project(), f'workspaces/{name}', lambda _: doc)
+    update_state_json(project(wait=False), f'workspaces/{name}', lambda _: doc)
     return dict(ok=True)
 
 
@@ -69,7 +69,7 @@ def rename(name: str, to: str = Body(..., embed=True)):
 
 @router.delete('/{name}')
 def delete(name: str):
-    dest = STATE_DIR / project().name / 'backups' / 'workspaces' / time.strftime('%Y%m%d_%H%M%S')
+    dest = STATE_DIR / project(wait=False).name / 'backups' / 'workspaces' / time.strftime('%Y%m%d_%H%M%S')
     dest.mkdir(parents=True, exist_ok=True)
     shutil.move(_path(name), dest)   # a deleted workspace stays recoverable
     return dict(ok=True)

@@ -23,7 +23,9 @@ const wires = () => app.page.evaluate(async () => {
   return wiresOf(window.neuromapStore.get()).map((w) => `${w.from}>${w.to}:${w.role}`).sort();
 });
 
-test("a new grid draws from the main network", async () => {
+test("a new grid draws from nothing until a network is cabled into it", async () => {
+  assert.ok(!(await wires()).some((w) => w.endsWith(`grid:${g}:pairs`)));
+  await app.call("wireActions.ts", "connect", "net:main", `grid:${g}`);
   assert.ok((await wires()).includes(`net:main>grid:${g}:pairs`));
 });
 
@@ -50,7 +52,8 @@ test("a tray shares its set's source; removing a grid takes its wires", async ()
   }, g);
   await app.call("gridActions.ts", "sendToTray", g, keys, null, false);
   const tray = await app.state((s) => s.grids.at(-1).id);
-  assert.ok((await wires()).includes(`board:${t1}>grid:${tray}:pairs`));
+  assert.equal(await app.page.evaluate(async (id) => (await import("/src/core/wires.ts")).gridSource(window.neuromapStore.get(), id), tray), `board:${t1}`);
+  assert.ok((await wires()).includes(`grid:${g}>grid:${tray}:tray`), "a cable shows the trays' link");
   await app.call("gridActions.ts", "removeGrid", tray);
   assert.ok(!(await wires()).some((w) => w.includes(`grid:${tray}`)));
 });
@@ -70,7 +73,7 @@ test("copied pairs stay in their tray and sit once in the other", async () => {
   assert.deepEqual((await pairs(g)).sort(), all.slice(2).sort(), "a move takes them out");
   await app.call("gridActions.ts", "removeGrid", g);
   const heir = await app.state((s) => s.grids.at(-1).id);
-  assert.deepEqual((await pairs(heir)).sort(), [...all].sort(), "the next tray inherits what the first held");
+  assert.deepEqual((await pairs(heir)).sort(), all.slice(0, 5).sort(), "the next tray keeps only its own pairs");
   g = heir;
 });
 
@@ -154,3 +157,178 @@ test("a CCG panel added while the first sits out of view comes to the camera", a
   await app.call("actions.ts", "closePanel", added);
 });
 
+
+test("a mouse drag from a network's port to a grid's cables the network into the grid", async () => {
+  await app.call("gridActions.ts", "addGrid");
+  const grid = await app.state((s) => s.grids.at(-1).id);
+  await app.settle(1500);
+  await app.page.evaluate(async () => {
+    const { frames } = await import("/src/ui/galaxy/tie/portAt.ts");
+    const all = [...frames.values()];
+    const mid = all.reduce((m, c) => m.add(c.at), all[0].at.clone().set(0, 0, 0)).divideScalar(all.length);
+    window.neuromapView.look(mid, mid.clone().set(0, 0, 1), mid.clone().set(0, 1, 0), 80);
+  });
+  await app.settle(800);
+  const port = (id) => app.page.evaluate(async (k) => (await import("/src/ui/galaxy/tie/portAt.ts")).ports.get(k)?.toArray(), id);
+  const [a, b] = [await app.screen(await port("net:main")), await app.screen(await port(`grid:${grid}`))];
+  const { mouse } = app.page;
+  await mouse.move(a.x, a.y);
+  await mouse.down();
+  for (let k = 1; k <= 12; k++) await mouse.move(a.x + ((b.x - a.x) * k) / 12, a.y + ((b.y - a.y) * k) / 12);
+  await mouse.up();
+  assert.ok((await wires()).includes(`net:main>grid:${grid}:pairs`), "the network is the grid's source");
+  await app.page.waitForFunction(async (g) => (await import("/src/ui/galaxy/grid/gridCards.ts")).drawn.get(g)?.items.some((x) => x.curves.length), grid, { timeout: 30000 });
+  await app.call("gridActions.ts", "removeGrid", grid);
+});
+
+test("a mouse drag from a grid's port to a network's makes the grid the network's input", async () => {
+  await app.call("actions.ts", "addNetwork", undefined, true);
+  await app.call("gridActions.ts", "addGrid");
+  const [net, grid] = await app.state((s) => [s.networks.at(-1).id, s.grids.at(-1).id]);
+  const port = (id) => app.page.evaluate(async (k) => (await import("/src/ui/galaxy/tie/portAt.ts")).ports.get(k)?.toArray(), id);
+  for (let t = 0; !(await port(`grid:${grid}`)) || !(await port(`net:${net}`)); t++) assert.ok(t < 120, "both ports drawn"), await app.settle(500);
+  await app.page.evaluate(async (k) => {
+    const { ports } = await import("/src/ui/galaxy/tie/portAt.ts");
+    const [a, b] = k.map((x) => ports.get(x));
+    const mid = a.clone().add(b).multiplyScalar(0.5);
+    window.neuromapView.look(mid, mid.clone().set(0, 0, 1), mid.clone().set(0, 1, 0), a.distanceTo(b) * 3 + 10);
+  }, [`grid:${grid}`, `net:${net}`]);
+  await app.settle(1500);
+  const [a, b] = [await app.screen(await port(`grid:${grid}`)), await app.screen(await port(`net:${net}`))];
+  const { mouse } = app.page;
+  await mouse.move(a.x, a.y);
+  await app.settle(300);
+  await mouse.down();
+  for (let k = 1; k <= 12; k++) await mouse.move(a.x + ((b.x - a.x) * k) / 12, a.y + ((b.y - a.y) * k) / 12);
+  await mouse.up();
+  assert.ok((await wires()).includes(`grid:${grid}>net:${net}:input`), "the grid feeds the network");
+  await app.call("actions.ts", "removeNetwork", net);
+  await app.call("gridActions.ts", "removeGrid", grid);
+});
+
+test("a network with no config panel gets a new one cabled in when asked for its config", async () => {
+  const net = await app.call("actions.ts", "addNetwork");
+  const old = await app.state((s) => s.wires.find((w) => w.to === `net:${s.networks.at(-1).id}` && w.from.startsWith("panel:")));
+  await app.call("wireActions.ts", "cut", old);
+  await app.call("actions.ts", "showNetConfig", net);
+  const panel = await app.state((s) => s.wires.find((w) => w.to === `net:${s.networks.at(-1).id}` && w.from.startsWith("panel:"))?.from);
+  assert.ok(panel && panel !== old.from, "a new config panel is cabled to the network");
+  assert.equal(await app.state((s) => s.panels.find((p) => `panel:${p.id}` === `panel:${s.wires.find((w) => w.to === `net:${s.networks.at(-1).id}` && w.from.startsWith("panel:")).from.slice(6)}`)?.closed), false);
+  await app.call("actions.ts", "removeNetwork", net);
+});
+
+test("Esc clears every highlight: focus, picked cards, selection and a network's lone layer", async () => {
+  await app.call("actions.ts", "soloLayer", "main", "day1");
+  await app.page.evaluate(() => window.neuromapStore.set({ cells: new Set(["day1|0|1"]), selection: { neurons: new Set(["day1|0"]), links: new Set(["day1|0|1"]) }, focus: { kind: "neuron", session: "day1", idx: 0 } }));
+  await app.page.keyboard.press("Escape");
+  assert.deepEqual(await app.state((s) => [s.focus, s.cells.size, s.selection.neurons.size, s.selection.links.size, s.networks.find((n) => n.id === "main").solo ?? null]), [null, 0, 0, 0, null]);
+});
+
+test("a sorter cabled by mouse orders a stats grid's line cards by their fitted slope, either way; a CCG grid keeps its own order", async () => {
+  await app.call("gridActions.ts", "addGrid");
+  const grid = await app.state((s) => s.grids.at(-1).id);
+  // its own pair source: earlier tests rewire the main network
+  await app.call("gridActions.ts", "addNode");
+  const node = await app.state((s) => s.pairNodes.at(-1).id);
+  await app.call("gridActions.ts", "patchNode", node, { sessions: ["day1"], summon: false, p: [0, -500, 0] });
+  await app.call("wireActions.ts", "connect", `node:${node}`, `grid:${grid}`);
+  await app.call("gridActions.ts", "patchGrid", grid, { view: "stats" });
+  await app.call("gridActions.ts", "patchNode", node, { draw: SEGMENTS });
+  // the other grids summoned to the same spot step aside, so the drop has one grid to land on
+  for (const other of await app.state((s) => s.grids.map((x) => x.id))) if (other !== grid) await app.call("gridActions.ts", "patchGrid", other, { p: [0, 500, 0] });
+  await app.call("gridActions.ts", "addSort");
+  const sort = await app.state((s) => s.sortNodes.at(-1).id);
+  const port = (id) => app.page.evaluate(async (k) => (await import("/src/ui/galaxy/tie/portAt.ts")).ports.get(k)?.toArray(), id);
+  for (let t = 0; !(await port(`grid:${grid}`)) || !(await port(`sort:${sort}`)); t++) assert.ok(t < 120, "both ports drawn"), await app.settle(500);
+  // set beside the grid, on its left, as a hand would before cabling
+  const [corner, q] = await app.page.evaluate(async (g) => {
+    const f = (await import("/src/ui/galaxy/tie/portAt.ts")).frames.get(`grid:${g}`);
+    return [f.corner.clone().addScaledVector(f.corner.clone().set(1, 0, 0).applyQuaternion(f.q), -f.w * 0.6).toArray(), f.q.toArray()];
+  }, grid);
+  await app.call("gridActions.ts", "patchSort", sort, { p: corner, q });
+  await app.settle(800);
+  await app.page.evaluate(async (k) => {
+    const { ports } = await import("/src/ui/galaxy/tie/portAt.ts");
+    const [a, b] = k.map((x) => ports.get(x));
+    const mid = a.clone().add(b).multiplyScalar(0.5);
+    window.neuromapView.look(mid, mid.clone().set(0, 0, 1), mid.clone().set(0, 1, 0), a.distanceTo(b) * 3 + 10);
+  }, [`sort:${sort}`, `grid:${grid}`]);
+  await app.settle(1500);
+  const [a, b] = [await app.screen(await port(`sort:${sort}`)), await app.screen(await port(`grid:${grid}`))];
+  const { mouse } = app.page;
+  await mouse.move(a.x, a.y);
+  await app.settle(300);
+  await mouse.down();
+  for (let k = 1; k <= 12; k++) await mouse.move(a.x + ((b.x - a.x) * k) / 12, a.y + ((b.y - a.y) * k) / 12);
+  await mouse.up();
+  assert.ok((await wires()).includes(`sort:${sort}>grid:${grid}:sort`), `the sorter orders the grid: ${JSON.stringify([a, b, (await wires()).filter((w) => w.includes(sort) || w.includes(grid))])}`);
+  // each drawn card's slope, in the order drawn
+  const slopes = () => app.page.evaluate(async (g) => {
+    const { drawn } = await import("/src/ui/galaxy/grid/gridCards.ts");
+    const { fitLine } = await import("/src/core/grid.ts");
+    const d = drawn.get(g);
+    const labels = Object.keys(d?.look.series ?? {});
+    return d?.look.series ? d.items.map((x) => fitLine(labels.map((l) => d.look.series[l][x.key] ?? null))?.slope ?? null) : null;
+  }, grid);
+  const ordered = (xs, down) => xs.every((x, i) => i === 0 || (down ? xs[i - 1] >= x : xs[i - 1] <= x));
+  await app.call("gridActions.ts", "patchSort", sort, { by: "slope" });
+  let xs = null;
+  for (let t = 0; !((xs = await slopes()) && xs.length > 1 && ordered(xs, true)); t++) assert.ok(t < 60, `steepest rise first: ${JSON.stringify(xs)}`), await app.settle(500);
+  await app.call("gridActions.ts", "patchSort", sort, { reverse: true });
+  for (let t = 0; !((xs = await slopes()) && ordered(xs, false)); t++) assert.ok(t < 60, `reversed: ${JSON.stringify(xs)}`), await app.settle(500);
+  assert.ok(new Set(xs).size > 1, "the slopes differ, so the order says something");
+  const nets = () => app.page.evaluate(async (g) => {
+    const d = (await import("/src/ui/galaxy/grid/gridCards.ts")).drawn.get(g);
+    const labels = Object.keys(d.look.series);
+    return d.items.map((x) => d.look.series[labels.at(-1)][x.key] - d.look.series[labels[0]][x.key]);
+  }, grid);
+  await app.call("gridActions.ts", "patchSort", sort, { by: "net", reverse: false });
+  for (let t = 0; !ordered((xs = await nets()), true); t++) assert.ok(t < 60, `largest net rise first: ${JSON.stringify(xs)}`), await app.settle(500);
+  const steps = () => app.page.evaluate(async (g) => {
+    const d = (await import("/src/ui/galaxy/grid/gridCards.ts")).drawn.get(g);
+    const ys = (k) => Object.keys(d.look.series).map((l) => d.look.series[l][k]).filter(Number.isFinite);
+    return d.items.map((x) => ys(x.key).slice(1).reduce((a, y, i) => a + Math.sign(y - ys(x.key)[i]), 0));
+  }, grid);
+  await app.call("gridActions.ts", "patchSort", sort, { by: "steps" });
+  for (let t = 0; !ordered((xs = await steps()), true); t++) assert.ok(t < 60, `most rising steps first: ${JSON.stringify(xs)}`), await app.settle(500);
+  // CCG cards have no line: the grid keeps its own order, as with no sorter
+  const keys = () => app.page.evaluate(async (g) => (await import("/src/ui/galaxy/grid/gridCards.ts")).drawn.get(g)?.items.map((x) => x.key).join(), grid);
+  await app.call("gridActions.ts", "patchGrid", grid, { view: "ccg" });
+  await app.settle(1500);
+  const kept = await keys();
+  await app.call("gridActions.ts", "removeSort", sort);
+  await app.settle(1500);
+  assert.equal(await keys(), kept, "a trend order on CCG cards leaves the grid's own order");
+  await app.call("gridActions.ts", "removeGrid", grid);
+  await app.call("gridActions.ts", "removeNode", node);
+});
+
+test("a sorter's peak latency and width orders rank pairs by how far their peak moves across segments, largest first", async () => {
+  await app.call("gridActions.ts", "addGrid");
+  const grid = await app.state((s) => s.grids.at(-1).id);
+  await app.call("gridActions.ts", "addNode");
+  const node = await app.state((s) => s.pairNodes.at(-1).id);
+  await app.call("gridActions.ts", "patchNode", node, { sessions: ["day1"], summon: false, p: [0, -500, 0], draw: SEGMENTS });
+  await app.call("wireActions.ts", "connect", `node:${node}`, `grid:${grid}`);
+  await app.call("gridActions.ts", "addSort");
+  const sort = await app.state((s) => s.sortNodes.at(-1).id);
+  await app.call("wireActions.ts", "connect", `sort:${sort}`, `grid:${grid}`);
+  const spread = (part) => app.page.evaluate(async ([g, k]) => {
+    const { drawn } = await import("/src/ui/galaxy/grid/gridCards.ts");
+    const { shapeChange } = await import("/src/core/grid.ts");
+    return drawn.get(g)?.items.map((x) => shapeChange(x, k)) ?? null;
+  }, [grid, part]);
+  // the pairs with a peak in two curves first, largest spread first; the rest after
+  const ranked = (xs) => {
+    const n = xs.filter(Number.isFinite).length;
+    return n > 1 && xs.slice(0, n).every((x, i) => Number.isFinite(x) && (i === 0 || xs[i - 1] >= x));
+  };
+  for (const part of ["latency", "width"]) {
+    await app.call("gridActions.ts", "patchSort", sort, { by: part });
+    let xs = null;
+    for (let t = 0; !((xs = await spread(part)) && ranked(xs)); t++) assert.ok(t < 60, `${part}: largest change first: ${JSON.stringify(xs)}`), await app.settle(500);
+  }
+  await app.call("gridActions.ts", "removeSort", sort);
+  await app.call("gridActions.ts", "removeGrid", grid);
+  await app.call("gridActions.ts", "removeNode", node);
+});

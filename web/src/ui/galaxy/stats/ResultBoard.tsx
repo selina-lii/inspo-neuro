@@ -1,7 +1,6 @@
 // One test's result as a board in the 3D space: drag its title bar to place it, flip it between resolutions, snap it to an axis.
-import { useFrame } from "@react-three/fiber";
 import { useMemo, useRef } from "react";
-import { BufferGeometry, Float32BufferAttribute, Vector3, type Group, Quaternion } from "three";
+import { BufferGeometry, Float32BufferAttribute, type Group } from "three";
 import { shownResult, type Board, type StatsPick, type StatsTest, type StatsValue } from "../../../core/stats";
 import { selected3 } from "../../../core/select";
 import { PICK_COLOR } from "../../../core/colors";
@@ -14,16 +13,15 @@ import { Corners } from "./BoardCorners";
 import { BRACKET_STEP, layoutBoard, MARGIN, ROW_W } from "./boardGeometry";
 import { BoardDots } from "./BoardDots";
 import { BoardPlot } from "./BoardPlot";
-import { anchors } from "../tie/portAt";
-import { centers, ports } from "../tie/portAt";
-import { Label3D } from "./Label3D";
+import { useObjectFrame } from "../tie/portAt";
 import { barPress } from "../gesture";
+import { TITLE_BAR, TitleBar, titleK } from "../TitleBar";
 
 const RES_LABEL: Record<string, string> = { lowres: "lo-res", highres: "hi-res" };
 
-type Props = { board: Board; test: StatsTest; values: Record<string, StatsValue>; grayed: Set<string>; pick: StatsPick; dark: boolean; active: boolean; objectScale: number; playRow: number | null };
+type Props = { board: Board; test: StatsTest; values: Record<string, StatsValue>; pick: StatsPick; dark: boolean; active: boolean; objectScale: number; playRow: number | null };
 
-export function ResultBoard({ board, test, values, grayed, pick, dark, active, objectScale, playRow }: Props) {
+export function ResultBoard({ board, test, values, pick, dark, active, objectScale, playRow }: Props) {
   const full = test.results.find((r) => r.resolution === board.res) ?? test.results[0]!;
   const result = shownResult(full, board.hidden);
   const played = playRow ?? -1;
@@ -36,17 +34,13 @@ export function ResultBoard({ board, test, values, grayed, pick, dark, active, o
   const bracketRoom = (Math.max(0, ...layout.brackets.map((b) => b.level + 1))) * BRACKET_STEP + 0.2;
   const [x0, x1] = [-w / 2 - MARGIN.left, w / 2 + MARGIN.right];
   const [y0, yTop] = [-h / 2 - MARGIN.bottom, h / 2 + bracketRoom];
+  const k = titleK(objectScale * (board.pose.s ?? 1));
+  const top = yTop + TITLE_BAR * k;
   const n = test.config.view.show_n ? `  n=${result.n.join("/")}` : "";
-  useFrame(() => {
-    const g = group.current;
-    if (!g) return;
-    anchors.set(board.id, { at: g.localToWorld(new Vector3(x0, yTop + MARGIN.title, 0)), q: g.getWorldQuaternion(new Quaternion()), scale: g.getWorldScale(new Vector3()).x, size: Math.max(x1 - x0, yTop - y0), width: x1 - x0 });
-    ports.set(`board:${board.id}`, g.localToWorld(new Vector3(x1 + 0.25, yTop + 0.22, 0)));
-    centers.set(`board:${board.id}`, { at: g.localToWorld(new Vector3((x0 + x1) / 2, (y0 + yTop) / 2, 0)), size: Math.max(x1 - x0, yTop - y0) * g.scale.x });
-  });
+  useObjectFrame(`board:${board.id}`, group, [x0, y0, x1, top]);
   const border = useMemo(() => new BufferGeometry().setAttribute("position", new Float32BufferAttribute([
-    x0, y0, 0, x1, y0, 0, x1, y0, 0, x1, yTop + MARGIN.title, 0, x1, yTop + MARGIN.title, 0, x0, yTop + MARGIN.title, 0, x0, yTop + MARGIN.title, 0, x0, y0, 0,
-  ], 3)), [x0, x1, y0, yTop]);
+    x0, y0, 0, x1, y0, 0, x1, y0, 0, x1, top, 0, x1, top, 0, x0, top, 0, x0, top, 0, x0, y0, 0,
+  ], 3)), [x0, x1, y0, top]);
   const title = `${board.label || test.name || "unsaved test"} · ${result.metric} (${RES_LABEL[result.resolution] ?? result.resolution})${n}`;
 
   return (
@@ -56,13 +50,10 @@ export function ResultBoard({ board, test, values, grayed, pick, dark, active, o
         <planeGeometry args={[x1 - x0, yTop - y0]} />
         <meshBasicMaterial color={panel} transparent opacity={0.88} depthWrite={false} side={2} />
       </mesh>
-      <mesh position={[(x0 + x1) / 2, yTop + 0.22, -0.01]} onPointerDown={barPress({ kind: "board", id: board.id })} {...titleTip(title)} onClick={(e) => e.delta <= 4 && setActiveTest(test.id)}
-        onDoubleClick={(e) => (e.stopPropagation(), rename({ kind: "board", id: board.id }))}>
-        <planeGeometry args={[x1 - x0, 0.44]} />
-        <meshBasicMaterial color={bar} transparent opacity={0.85} side={2} />
-      </mesh>
+      <TitleBar x={x0} y={yTop} width={x1 - x0} k={k} title={title} color={bar} port={`board:${board.id}`}
+        bar={{ onPointerDown: barPress({ kind: "board", id: board.id }), ...titleTip(title), onClick: (e) => e.delta <= 4 && setActiveTest(test.id),
+          onDoubleClick: (e) => (e.stopPropagation(), rename({ kind: "board", id: board.id })) }} />
       <lineSegments geometry={border}><lineBasicMaterial color={bar} /></lineSegments>
-      <Label3D text={title} position={[x0 + 0.12, yTop + 0.22, 0]} height={0.24} color="#ffffff" anchor="left" bold />
       <BoardPlot layout={layout} result={result} fg={fg} muted={muted} fade={layout.dots.some((d) => pick.ids.has(d.id)) ? 0.2 : 1} />
       {played >= 0 && layout.rows[played] && (
         <mesh position={[layout.rows[played]!.x, (y0 + yTop) / 2, -0.015]}>
@@ -70,8 +61,8 @@ export function ResultBoard({ board, test, values, grayed, pick, dark, active, o
           <meshBasicMaterial color="#ffb000" transparent opacity={0.18} depthWrite={false} side={2} />
         </mesh>
       )}
-      <BoardDots board={board.id} layout={layout} values={values} grayed={grayed} pick={pick} res={result.resolution} fg={fg} mode={board.lines ?? "faint"} />
-      {active && <Corners group={group} box={[x0, y0, x1, yTop + MARGIN.title]} size={board.pose.s ?? 1} onResize={(s) => resizeBoard(board.id, s)} />}
+      <BoardDots board={board.id} layout={layout} values={values} pick={pick} res={result.resolution} fg={fg} mode={board.lines ?? "faint"} />
+      {active && <Corners group={group} box={[x0, y0, x1, top]} size={board.pose.s ?? 1} onResize={(s) => resizeBoard(board.id, s)} />}
     </group>
   );
 }

@@ -17,6 +17,7 @@ def rule_choices(cd, sd) -> dict:
     return {
         DerivedRule.PAIR_TAG: {'': sd.groups.groups + sd.groups.special_groups()},
         DerivedRule.PAIR_LOCATION: {n: ['yes', 'no'] for n in DerivedRule.NAMED[DerivedRule.PAIR_LOCATION]},
+        DerivedRule.PAIR_DISTANCE: {'': []},
         DerivedRule.PAIR_SIGNIFICANCE: {r.name: list(DerivedRule.VERDICTS) for r in cd.rule_book.later_sets()},
         DerivedRule.NEURON_TAG: {n: list(cd.nd.tag_labels(n)) for n in cd.nd.tag_names},
         DerivedRule.NEURON_GROUP: {'': list(sd.neuron_groups.groups)},
@@ -72,7 +73,8 @@ def result_payload(b: StatsTestBackend, results: list) -> dict:
         for gi, g in enumerate(sr.flagged_groups):
             for vid, k, v in zip(flagged[gi], g['pairs'], g['vals']):
                 values[vid] = dict(pair=f"{k.session}|{k.ref}|{k.tgt}", session=str(k.session), ref=k.ref, tgt=k.tgt,
-                                   row=sigs[gi], res=sr.resolution, metric=dtype, raw=v)
+                                   row=sigs[gi], res=sr.resolution, metric=dtype, raw=v,
+                                   ci=b.value_interval(k, rows[gi].segments, dtype, sr.resolution))
         plotted = []
         if sr.is_one_sample and sr.plot_groups:
             g = sr.plot_groups[0]

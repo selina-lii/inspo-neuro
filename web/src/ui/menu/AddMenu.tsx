@@ -1,43 +1,31 @@
 // "Add an object": the things that can be put in the space. A stats test opens existing ones or a new one in the editor;
-// the panels expand where they are; a network copy shows one segment beside the others in 3D.
-import { useState } from "react";
-import { addCcgPanel, addNetwork, openPanel, setMainHidden, setView } from "../../actions";
-import { newTest, openSaved, sceneFrame } from "../../statsActions";
+// a panel opens in front of the camera; a network comes empty, with its config panel, until something is cabled into it.
+import { Fragment, useState } from "react";
+import { addCcgPanel, addNetwork, addPanel, openPanel } from "../../actions";
+import { panelKinds } from "../../panelKinds";
+import { newTest, openSaved } from "../../statsActions";
 import { store } from "../../core/store";
-import { addGrid, addNode, addStyle } from "../../gridActions";
+import { byFamily } from "../../core/stats";
+import { addGrid, addNode, addSort, addStyle, addThin } from "../../gridActions";
 import { useStore } from "../useStore";
-
-export const MAIN_SEGMENT = /^(pre|maze\d*|post|remaze\d*|sd\d*|rs\d*|nsd\d*)$/i;
-const PANELS: [string, string][] = [["ccg", "CCG plot & config"], ["timeline", "time slider"], ["pairs", "pair list"], ["details", "selection & details"], ["legend", "legend"], ["metadata", "metadata"]];
 
 export function AddMenu({ onDone }: { onDone(): void }) {
   const [stats, setStats] = useState(false);
-  const [net, setNet] = useState(false);
-  const { segments: segs, mainHidden, panels } = useStore();
-  const segments = segs.map((x) => x.name).filter((x) => MAIN_SEGMENT.test(x));
+  const { panels } = useStore();
   const done = (f: () => void) => () => (f(), onDone());
   return (
     <div className="add-menu">
       <button onClick={() => setStats(!stats)}>stats test {stats ? "▾" : "▸"}</button>
       {stats && <TestSource label="open" onNew={() => newTest()} onSaved={(names, tied) => names.forEach((x) => openSaved(x, tied))} onDone={onDone} />}
       {/* the first CCG panel opens; once it is out, each add is another with a copy of its options */}
-      {PANELS.map(([id, label]) => <button key={id} onClick={done(() => (id === "ccg" && !panels.find((p) => p.id === "ccg")!.closed ? addCcgPanel() : openPanel(id)))}>{label}</button>)}
-      <button title="small CCGs of many pairs as one object: cable it to a network or a stats board" onClick={done(() => (addGrid(), setView("3d")))}>CCG grid</button>
-      <button title="picks pairs by session, rule, state and value range: cable its port into grids" onClick={done(() => (addNode(), setView("3d")))}>pair filter node</button>
-      <button title="colour, thickness, transparency and layer order of each segment's curves: cable its port into grids" onClick={done(() => (addStyle(), setView("3d")))}>curve style node</button>
-      <button onClick={() => setNet(!net)}>neuron network {net ? "▾" : "▸"}</button>
-      {net && (
-        <div className="add-sub">
-          {mainHidden && <button onClick={done(() => setMainHidden(false))}>the open session's own network</button>}
-          {["all", ...segments].map((seg) => (
-            <button key={seg} onClick={done(() => {
-              const { center, extent } = sceneFrame();
-              addNetwork(seg, center, extent);
-              setView("3d");
-            })}>{seg === "all" ? "whole session" : seg}</button>
-          ))}
-        </div>
-      )}
+      {Object.entries(panelKinds()).filter(([, k]) => k.menu).map(([id, k]) => (
+        <button key={id} onClick={done(() => (k.size ? addPanel(id) : id === "ccg" && !panels.find((p) => p.id === "ccg")!.closed ? addCcgPanel() : openPanel(id)))}>{k.menu}</button>))}
+      <button title="draws the pairs cabled into it (a grid, a pair filter or a stats board), a layer per session; its config panel sets the rest" onClick={done(() => void addNetwork(undefined, true))}>neuron network</button>
+      <button title="small CCGs of many pairs as one object: cable a network, a pair filter or a stats board into it" onClick={done(addGrid)}>CCG grid</button>
+      <button title="picks pairs by session, rule, state and value range: cable its port into grids and networks" onClick={done(addNode)}>pair filter node</button>
+      <button title="colour, thickness, transparency and layer order of each segment's curves: cable its port into grids" onClick={done(addStyle)}>curve style node</button>
+      <button title="orders the cards of the grids cabled to it: by strength, peak, session…, or a stats line's direction of change" onClick={done(addSort)}>sorter node</button>
+      <button title="thins each neuron's spikes to its lowest rate over a segment family where the pair is on: cable its port into grids to see one thinned draw" onClick={done(addThin)}>thinning node</button>
     </div>
   );
 }
@@ -51,7 +39,7 @@ export function TestSource({ label, single = false, onNew, onSaved, onDone }: { 
     <div className="add-sub">
       <button onClick={() => setExisting(true)}>existing…</button>
       <button onClick={() => (onNew(), openPanel("stats"), onDone())}>new</button>
-      <label title="stack every session the test spans along z behind the main network, its board on the side wall">
+      <label title="a network of its own, fed by the test's board: every session the test spans as a layer, the board on its side wall">
         <input type="checkbox" checked={tieOnAdd} onChange={(e) => store.set({ tieOnAdd: e.target.checked })} /> bring in its networks
       </label>
     </div>
@@ -71,11 +59,16 @@ function ExistingTests({ label, single, onOpen, onDone }: { label: string; singl
     <div className="add-dialog" onKeyDown={(e) => e.key === "Enter" && picked.size && (e.preventDefault(), onOpen([...picked]))}>
       <div className="menu-sec-title">{label} saved stats {single ? "test" : "tests"}</div>
       <div className="add-list">
-        {s.saved.map((x) => (
-          <label key={x.name}>
-            <input type={single ? "radio" : "checkbox"} checked={picked.has(x.name)} onChange={() => flip(x.name)} />
-            {x.name}{open.has(x.name) ? " (open: adds a copy)" : ""}
-          </label>
+        {byFamily(s.saved).map(([fam, xs]) => (
+          <Fragment key={fam}>
+            {fam && <div className="menu-sec-title">📁 {fam}</div>}
+            {xs.map((x) => (
+              <label key={x.name} style={fam ? { paddingLeft: 12 } : undefined}>
+                <input type={single ? "radio" : "checkbox"} checked={picked.has(x.name)} onChange={() => flip(x.name)} />
+                {fam ? x.name.slice(fam.length + 1) : x.name}{open.has(x.name) ? " (open: adds a copy)" : ""}
+              </label>
+            ))}
+          </Fragment>
         ))}
       </div>
       <div className="row">

@@ -31,7 +31,7 @@ export type BoardLayout = {
   zeroY: number | null;
 };
 
-const star = (p: number) => (p < 0.001 ? "***" : p < 0.01 ? "**" : p < 0.05 ? "*" : null);
+const star = (p: number, trend = false) => (p < 0.001 ? "***" : p < 0.01 ? "**" : p < 0.05 ? "*" : trend && p < 0.1 ? "~" : null);
 
 function niceTicks(lo: number, hi: number, n = 5): number[] {
   const step0 = (hi - lo) / n || 1;
@@ -133,7 +133,7 @@ export function layoutBoard(result: StatsResult, values: Record<string, StatsVal
 
   const names = result.rows.map((r) => r.name);
   const starred = (view.sig_brackets ? result.brackets : [])
-    .map((b) => ({ a: names.indexOf(b.a), b: names.indexOf(b.b ?? b.a), s: star(b.p_adj) }))
+    .map((b) => ({ a: names.indexOf(b.a), b: names.indexOf(b.b ?? b.a), s: star(b.p_adj, Boolean(view.trend)) }))
     .filter((b) => b.a >= 0 && b.b >= 0 && b.s)
     .sort((p, q) => Math.abs(p.a - p.b) - Math.abs(q.a - q.b));
   const levels: [number, number][][] = [];

@@ -33,6 +33,24 @@ const gridKeys = (grid) => app.page.evaluate(async (g) => {
   return gridPairs(window.neuromapStore.get().grids.find((x) => x.id === g));
 }, grid);
 
+test("a tray with a CCG config of its own follows that alone", async () => {
+  await app.call("gridActions.ts", "addGrid");
+  const g1 = await app.state((s) => s.grids.at(-1).id);
+  await app.call("wireActions.ts", "connect", "panel:ccg", `grid:${g1}`);
+  await app.call("gridActions.ts", "sendToTray", g1, [], null, false);
+  const g2 = await app.state((s) => s.grids.at(-1).id);
+  const own = await app.call("actions.ts", "addCcgPanel");
+  await app.call("wireActions.ts", "connect", `panel:${own}`, `grid:${g2}`);
+  await app.call("actions.ts", "setPanelCcg", own, { ratio: 3 });
+  await app.call("actions.ts", "setCcgOptions", { ratio: 1.5 });
+  const ratios = await app.page.evaluate(async (ids) => {
+    const { optionsOf } = await import("/src/core/grid.ts");
+    const s = window.neuromapStore.get();
+    return ids.map((id) => optionsOf(s, s.grids.find((g) => g.id === id)).ratio);
+  }, [g1, g2]);
+  assert.deepEqual(ratios, [1.5, 3], "the first tray follows the main config, the derived tray its own");
+});
+
 test("stats 1 → tray → stats 2 keeps every pair's own values", async () => {
   const t1 = await newRunTest(ROWS);
   await app.call("statsActions.ts", "runTest", t1);
@@ -79,14 +97,71 @@ test("stats 1 → tray → stats 2 keeps every pair's own values", async () => {
   // the CCG panel's resolution reaches the cards of a board-fed grid
   await app.call("wireActions.ts", "connect", "panel:ccg", `grid:${g1}`);
   await app.call("actions.ts", "setCcgOptions", { res: "lowres" });
-  await app.page.waitForFunction(() => Object.values(window.neuromapStore.get().stack).every((l) => l.ccgs.lowres && l.ccgs.highres), null, { timeout: 30000 });
   const peaks = await app.page.evaluate(async () => {
-    const { rowTrace } = await import("/src/core/stack.ts");
-    const l = Object.values(window.neuromapStore.get().stack)[0];
-    const [seg, rows] = Object.entries(l.ccgs.lowres.traces)[0];
-    const [ref, tgt] = Object.keys(rows)[0].split("-").map(Number);
-    return ["lowres", "highres"].map((res) => Math.max(...rowTrace(l, { name: seg, color: "#000", segments: [seg] }, ref, tgt, [], res).ccg));
+    const { loadTraces, pairTrace } = await import("/src/io/traces.ts");
+    await Promise.all(["lowres", "highres"].map((res) => loadTraces("day1", "P1", res)));
+    const d = window.neuromapStore.get().data.day1;
+    const l = d.links[0];
+    return ["lowres", "highres"].map((res) => Math.max(...pairTrace(d, ["P1"], l.ref, l.tgt, res, []).ccg));
   });
+  await app.page.waitForFunction(async (g) => {
+    const { drawn } = await import("/src/ui/galaxy/grid/gridCards.ts");
+    return drawn.get(g)?.items.some((x) => x.curves.length);
+  }, g1, { timeout: 30000 });
+  const card = await app.page.evaluate(async (g) => {
+    const { drawn } = await import("/src/ui/galaxy/grid/gridCards.ts");
+    const x = drawn.get(g).items.find((i) => i.curves.length && i.session === "day1" && i.curves[0].label === "P1");
+    const { pairTrace } = await import("/src/io/traces.ts");
+    const d = window.neuromapStore.get().data.day1;
+    return x ? [Math.max(...x.curves[0].trace.ccg), Math.max(...pairTrace(d, ["P1"], x.ref, x.tgt, "lowres", []).ccg)] : null;
+  }, g1);
+  assert.ok(card && Math.abs(card[0] - card[1]) < 1e-6, `the cards draw at the CCG panel's lo-res: ${card}`);
   assert.ok(peaks[1] > peaks[0], `highres cards draw highres traces: ${peaks}`);
   assert.deepEqual(app.errors, []);
+});
+
+test("a workspace reopens its saved test, result and all; a test whose file is missing keeps its name", async () => {
+  const config = { rows: ROWS, test: {}, view: {}, display: null };
+  app.api.saved.s1 = config;
+  app.api.workspaces.reopen = { tests: [{ id: "tsaved", name: "s1", config }, { id: "tgone", name: "gone", config }], boards: [], session: "day1" };
+  await app.call("workspaceActions.ts", "openWorkspace", "reopen");
+  await app.settle(1000);
+  const tests = await app.state((s) => s.stats.tests.map((t) => [t.id, t.name, t.results.length]));
+  assert.deepEqual(tests, [["tsaved", "s1", 1], ["tgone", "gone", 0]]);
+  await app.call("gridActions.ts", "addGrid");
+  const g = await app.state((s) => s.grids.at(-1).id);
+  await app.call("wireActions.ts", "connect", "board:tsaved", `grid:${g}`);
+  await app.settle(1500);
+  assert.equal((await gridKeys(g)).length, 80, "a grid fed by the reopened test holds its pairs");
+});
+
+test("a grid cabled to another grid joins its tray set, its pairs kept; the set has one source", async () => {
+  const t1 = await newRunTest(ROWS);
+  await app.call("statsActions.ts", "runTest", t1);
+  const ids = [];
+  for (const _ of [0, 1]) {
+    await app.call("gridActions.ts", "addGrid");
+    ids.push(await app.state((s) => s.grids.at(-1).id));
+    await app.call("wireActions.ts", "connect", `board:${t1}`, `grid:${ids.at(-1)}`);
+  }
+  const [a, b] = ids;
+  await app.settle(1500);
+  const held = (await gridKeys(b)).slice(0, 5);
+  await app.call("gridActions.ts", "patchGrid", b, { keys: held, tray: b });
+  await app.call("wireActions.ts", "connect", `grid:${a}`, `grid:${b}`);
+  await app.settle(500);
+  const [ga, gb] = await app.page.evaluate((ids) => ids.map((id) => window.neuromapStore.get().grids.find((g) => g.id === id)), ids);
+  assert.equal(gb.tray, ga.tray ?? ga.id, "b joined a's set");
+  assert.deepEqual((await gridKeys(b)).sort(), [...held].sort(), "the joining tray keeps its own pairs");
+  // recabling any tray recables the set, and the link between trays cannot be cut
+  const t2 = await newRunTest(ROWS);
+  await app.call("statsActions.ts", "runTest", t2);
+  await app.call("wireActions.ts", "connect", `board:${t2}`, `grid:${b}`);
+  const sources = await app.page.evaluate(async (ids) => {
+    const { gridSource, wiresOf } = await import("/src/core/wires.ts");
+    const s = window.neuromapStore.get();
+    return [ids.map((id) => gridSource(s, id)), wiresOf(s).filter((w) => w.role === "tray").length];
+  }, ids);
+  assert.deepEqual(sources, [[`board:${t2}`, `board:${t2}`], 1]);
+  for (const id of ids) await app.call("gridActions.ts", "removeGrid", id);
 });

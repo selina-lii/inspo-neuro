@@ -4,7 +4,6 @@ import shutil
 import threading
 import traceback
 import time
-from pathlib import Path
 
 import numpy as np
 from fastapi import APIRouter, HTTPException
@@ -15,7 +14,8 @@ from neuropy.analyses.utils import _SPECIAL_PREFIX
 from neuropy.ui.app_state import DisplayConfig
 from neuropy.ui.stats_tests_backend import METRICS, RowConfig, StatsTestBackend
 
-from server import stats_views
+from server import stats_views, views
+from server.plugins import fit_owner
 from server.project import STATE_DIR, project, writable
 
 router = APIRouter(prefix='/api/stats')
@@ -29,6 +29,7 @@ class StatsConfig(BaseModel):
     test: dict
     view: dict = {}
     display: dict | None = None   # the CS settings a loaded test ran under; None = defaults
+    universal_rules: list = []
 
 
 class SeriesRequest(BaseModel):
@@ -47,18 +48,10 @@ class SaveRequest(BaseModel):
 class PairsBackend(StatsTestBackend):
     """Rows fed by a CCG grid draw from its pairs alone."""
 
-    def __init__(self, *args, home: Path, **kw):
+    def __init__(self, *args, **kw):
         super().__init__(*args, **kw)
-        self.home = home
         self.row_pairs: dict = {}   # row id -> {(session, ref, tgt)}
         self._only = None
-
-    @property
-    def save_dir(self) -> Path:
-        # the web's saves stay out of the Qt GUI's stats results
-        d = self.home / 'stats_results'
-        d.mkdir(parents=True, exist_ok=True)
-        return d
 
     def collect_row(self, cfg, resolution: str) -> dict:
         self._only = self.row_pairs.get(cfg.id)
@@ -68,18 +61,21 @@ class PairsBackend(StatsTestBackend):
             self._only = None
 
     def pairs_for_rules(self, rules: list, ptr_key) -> set:
-        out = super().pairs_for_rules(rules, ptr_key)
+        """A fed row's own pairs of this conn type, screened or not; else the backend's."""
         if self._only is None:
-            return out
+            return super().pairs_for_rules(rules, ptr_key)
         s = str(ptr_key.session)
-        return {q for q in out if (s, int(q[0]), int(q[1])) in self._only}
+        mine = {(r, t) for sess, r, t in self._only if sess == s} & self.cd.type_pairs(ptr_key)
+        return mine & self.sd.groups.derived.rule_based_filter(rules, s) if rules else mine
 
 
 def _backend(p, display: dict | None) -> PairsBackend:
     dc = DisplayConfig()
+    if display and (owner := fit_owner(p.cd, display['baseline_method'])) is not None:   # the web names a fit store as its baseline
+        display = display | owner.display(display['baseline_method'])
     if display:
         dc.__setstate__(display)
-    return PairsBackend(p.cd, p.sd, display=dc, home=STATE_DIR / p.name)
+    return PairsBackend(p.cd, p.sd, display=dc)
 
 
 def _pair_keys(keys: list) -> set:
@@ -122,7 +118,23 @@ def saved():
     return dict(saved=[dict(name=name, saved_at=at) for name, _, at, *_ in _backend(p, None).saved_results()])
 
 
-@router.get('/saved/{name}')
+class MoveRequest(BaseModel):
+    name: str
+    family: str
+
+
+@router.post('/move')
+def move(req: MoveRequest):
+    """File a saved test under a family (a folder of stats_results); '' takes it out of any."""
+    p = project()
+    with p.lock:
+        try:
+            return dict(name=_backend(p, None).move(req.name, req.family.strip().strip('/')))
+        except FileExistsError as exc:
+            raise HTTPException(409, str(exc))
+
+
+@router.get('/saved/{name:path}')
 def load(name: str):
     p = project()
     with p.lock:
@@ -150,7 +162,7 @@ def _run(p, job: dict):
 def run(cfg: StatsConfig):
     p = project()
     b = _backend(p, cfg.display)
-    b.from_dict(dict(rows=[{k: v for k, v in r.items() if k not in ('pairs', 'fed', 'curve')} for r in cfg.rows], test=cfg.test, view=cfg.view))
+    b.from_dict(dict(rows=[{k: v for k, v in r.items() if k not in ('pairs', 'fed', 'curve')} for r in cfg.rows], universal_rules=cfg.universal_rules, test=cfg.test, view=cfg.view))
     b.row_pairs = {r['id']: _pair_keys(r['pairs']) for r in cfg.rows if 'pairs' in r}
     b.test_config.thin_seed = int(np.random.default_rng().integers(1 << 31))   # each run draws a new sample
     if (err := b.validate()):

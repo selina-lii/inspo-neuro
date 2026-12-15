@@ -1,22 +1,21 @@
 // Stats-test actions: the editor's edits, runs and saves, the boards in 3D, and picking values on them.
-import { fail, focusPair } from "./actions";
+import { addNetwork, fail, focusPair } from "./actions";
 import {
   dealFamily, defaultPose, EMPTY_STATS, newRow,
-  type Board, type Pose, type RowConfig, type StatsConfig, type StatsPayload, type StatsState, type StatsTest, type Vec3,
+  type Board, type Pose, type RowConfig, type Rule, type StatsConfig, type StatsPayload, type StatsState, type StatsTest, type Vec3,
 } from "./core/stats";
 import { store } from "./core/store";
 import { statsApi, type RunStatus } from "./io/stats";
-import { loadPickCard, tie, untie } from "./stackActions";
+import { tie, untie } from "./stackActions";
 import { dropPort, replace } from "./wireActions";
 import { FRAME_H, MARGIN, ROW_W } from "./ui/galaxy/stats/boardGeometry";
 import type { WorkspaceDoc } from "./workspaceActions";
+import { isCurrent, type SpaceLoad } from "./spaceLoad";
 
 const POLL_MS = 800;
 let seq = 0;
 let scene: { center: Vec3; extent: number; height: number } = { center: [0, 0, 0], extent: 16, height: 16 };
 let measured = false;
-let restoring = false;
-export const restoringStats = () => restoring;
 
 const stats = () => store.get().stats;
 const testOf = (id: string) => stats().tests.find((t) => t.id === id)!;
@@ -30,9 +29,12 @@ function patchTest(id: string, patch: Partial<StatsTest>): void {
 export function noteScene(center: Vec3, extent: number, height: number): void {
   scene = { center, extent, height };
   measured = true;
-  // panels never resized by hand join the shared scale, so their titles match the objects around them
-  const loose = store.get().panels.some((p) => p.pose && p.pose.s === undefined);
-  if (loose) store.set({ panels: store.get().panels.map((p) => (p.pose && p.pose.s === undefined ? { ...p, pose: { ...p.pose, s: newScale() } } : p)) });
+  // panels and nodes saved without a scale join the shared one
+  const { panels, pairNodes, styleNodes, sortNodes, thinNodes } = store.get();
+  const scaled = <T extends { s?: number }>(x: T): T => (x.s === undefined ? { ...x, s: newScale() } : x);
+  if ([...panels.flatMap((p) => (p.pose ? [p.pose] : [])), ...pairNodes, ...styleNodes, ...sortNodes, ...thinNodes].some((x) => x.s === undefined)) store.set({
+    panels: panels.map((p) => (p.pose ? { ...p, pose: scaled(p.pose) } : p)), pairNodes: pairNodes.map(scaled), styleNodes: styleNodes.map(scaled), sortNodes: sortNodes.map(scaled), thinNodes: thinNodes.map(scaled),
+  });
   // boards opened before the 3D view first drew are placed once it has measured the network
   if (!stats().boards.some((b) => b.unplaced)) return;
   store.setStats({ boards: stats().boards.reduce<Board[]>((out, b) => [...out, b.unplaced ? { id: b.id, res: b.res, lines: b.lines, pose: newPose(out, rowsOf(b.id)) } : b], []) });
@@ -43,12 +45,9 @@ export const newScale = () => scene.height / (FRAME_H * store.get().objectScale)
 
 const newPose = (boards: Board[], rows: number) => {
   const half = (Math.max(3, rows * ROW_W) / 2 + MARGIN.left) * newScale() * store.get().objectScale;
-  return { ...defaultPose(boards, scene.center.map((v, i) => v + store.get().mainAt[i]!) as Vec3, scene.extent, half), s: newScale() };
+  return { ...defaultPose(boards, scene.center, scene.extent, half), s: newScale() };
 };
 const rowsOf = (id: string) => testOf(id).results[0]?.rows.length ?? 2;
-
-/** Where the network sits in the scene, for anything else that opens beside it. */
-export const sceneFrame = () => scene;
 
 /** The registry holds each value once: whatever no open result shows any more is dropped. */
 function pruneValues(tests: StatsTest[], values = stats().values) {
@@ -76,22 +75,23 @@ function withPayload(id: string, payload: StatsPayload, patch: Partial<StatsTest
   ensureBoard(id, payload.results[0]?.resolution ?? "lowres");
 }
 
-export async function loadStats(ws: WorkspaceDoc): Promise<void> {
-  restoring = true;
+/** The workspace's tests and boards laid out at once; their options and results arrive after. */
+export async function loadStats(ws: WorkspaceDoc, load: SpaceLoad): Promise<void> {
+  const tests = ws.tests.map((t) => blank(t.id, t.name, t.config));
+  const ids = new Set(tests.map((t) => t.id));
+  store.setStats({ ...EMPTY_STATS, tests, active: tests[0]?.id ?? null, universal: ws.universal ?? [], boards: ws.boards.filter((b) => ids.has(b.id)) });
   try {
     const [options, { saved }] = await Promise.all([statsApi.options(), statsApi.saved()]);
-    // a test whose file was deleted elsewhere reopens as an unsaved draft of its config
+    if (!isCurrent(load)) return;
+    store.setStats({ options, saved });
+    // a test whose file is missing keeps its name, so the workspace finds the file again once it is back
     const onDisk = new Set(saved.map((x) => x.name));
-    const tests = ws.tests.map((t) => blank(t.id, onDisk.has(t.name) ? t.name : "", t.config));
-    store.setStats({ ...EMPTY_STATS, options, saved, tests, active: tests[0]?.id ?? null });
-    await Promise.all(tests.filter((t) => t.name).map(async (t) => withPayload(t.id, await statsApi.load(t.name), {})));
-    const ids = new Set(stats().tests.map((t) => t.id));
-    const fresh = stats().boards.filter((b) => !ws.boards.some((w) => w.id === b.id));
-    store.setStats({ boards: [...ws.boards.filter((b) => ids.has(b.id)), ...fresh] });
+    await Promise.all(tests.filter((t) => onDisk.has(t.name)).map(async (t) => {
+      const payload = await statsApi.load(t.name);
+      if (isCurrent(load)) withPayload(t.id, payload, {});
+    }));
   } catch (error) {
     fail(error);
-  } finally {
-    restoring = false;
   }
 }
 
@@ -101,19 +101,19 @@ const blank = (id: string, name: string, config: StatsConfig): StatsTest =>
 export function newTest(id = newId()): void {
   const { options, tests } = stats();
   if (!options) return;
-  const session = store.get().session;
+  const session = store.get().focus?.session;
   let rows: RowConfig[] = [];
   for (let i = 0; i < 2; i++) rows = [...rows, { ...newRow(rows, options), sessions: session ? [session] : [] }];
   store.setStats({ tests: [...tests, blank(id, "", { rows, test: options.defaults.test, view: options.defaults.view, display: null })], active: id });
 }
 
-/** `withNetworks`: only the Add menu's "bring in its networks" ties a test to the main network. */
+/** `withNetworks`: the Add menu's "bring in its networks" gives the test a network of its own, fed by its board. */
 export async function openSaved(name: string, withNetworks = false, id = newId()): Promise<void> {
   try {
     const loaded = await statsApi.load(name);
     store.setStats({ tests: [...stats().tests, blank(id, stats().tests.some((t) => t.name === name) ? "" : name, loaded.config)], active: id });
     withPayload(id, loaded, {});
-    if (withNetworks && loaded.results.length) tie(id, "main");
+    if (withNetworks && loaded.results.length) tie(id, addNetwork(undefined, true), true);
   } catch (error) {
     fail(error);
   }
@@ -158,6 +158,12 @@ export function updateConfig(id: string, patch: Partial<StatsConfig>): void {
 
 export const setRows = (id: string, rows: RowConfig[]) => updateConfig(id, { rows });
 
+export function setUniversal(universal: Rule[]): void {
+  store.setStats({ universal, tests: stats().tests.map((t) => (t.config.universal_rules?.length ? { ...t, config: { ...t.config, universal_rules: universal } } : t)) });
+}
+
+export const toggleUniversal = (id: string, on: boolean) => updateConfig(id, { universal_rules: on ? stats().universal : [] });
+
 export function pickFamily(id: string, at: number, family: string): void {
   const { options } = stats();
   setRows(id, dealFamily(testOf(id).config.rows, at, options!.families[family]!, options!));
@@ -177,6 +183,18 @@ export async function runTest(id: string): Promise<void> {
     withPayload(id, st, { job, config: { ...testOf(id).config, test: st.config.test } });
   } catch (error) {
     patchTest(id, { status: "error", error: error instanceof Error ? error.message : String(error), text: "" });
+  }
+}
+
+/** File a saved test under a family ('' = none): its file moves into that folder and the open test follows the new name. */
+export async function fileTest(id: string, family: string): Promise<void> {
+  try {
+    const { name } = await statsApi.move(testOf(id).name, family);
+    patchTest(id, { name });
+    store.setStats({ saved: (await statsApi.saved()).saved });
+    store.set({ toast: { text: family ? `Filed under ${family}: ${name}` : `Moved out of its family: ${name}` } });
+  } catch (error) {
+    fail(error);
   }
 }
 
@@ -215,15 +233,12 @@ export const resizeBoard = (id: string, s: number) => {
 };
 
 /** Click: that value, everywhere it is drawn. Double-click: every value of its pair. Its pair's CCGs open beside the board
- * (or on its layer, on a tied board); the session in view never switches. */
+ * (or on its layer, on a tied board), and the pair takes the focus. */
 export async function pickValue(id: string, lineage: boolean, board: string): Promise<void> {
   const v = stats().values[id]!;
   const ids = lineage ? Object.keys(stats().values).filter((k) => stats().values[k]!.pair === v.pair) : [id];
   store.setStats({ pick: { ids: new Set(ids), pair: v.pair, lineage } });
-  // the pair's card beside the board shows every row at once; the network only focuses a pair of its own session
-  if (!store.get().ties.some((t) => t.board === board)) loadPickCard(board, v.session, v.ref, v.tgt);
-  if (store.get().session !== v.session) return;
-  focusPair(v.ref, v.tgt);
+  focusPair(v.session, v.ref, v.tgt, store.get().ties.find((t) => t.board === board)?.network);
 }
 
 /** A link clicked on a tied layer: its pair on the board, every row it is in. */
@@ -238,4 +253,4 @@ export const setBoardHidden = (id: string, hidden: string[]) => patchBoard(id, {
 
 export const hoverValue = (hover: StatsState["hover"]) => store.setStats({ hover });
 
-export const clearPick = () => (store.setStats({ pick: { ids: new Set(), pair: null, lineage: false } }), store.set({ pickCard: null }));
+export const clearPick = () => store.setStats({ pick: { ids: new Set(), pair: null, lineage: false } });

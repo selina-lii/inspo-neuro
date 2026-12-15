@@ -1,29 +1,25 @@
-import { lazy, Suspense, useEffect, useState } from "react";
-import { boot, clearHighlight, movePairs, saveEdits, stepFocus, targetPairs, toggleGroup } from "../actions";
+import { lazy, Suspense, useEffect } from "react";
+import { boot, clearHighlight, movePairs, saveEdits, stepFocus, tagTargets, targetPairs } from "../actions";
 import { store } from "../core/store";
 import { deletePicked, settleTies } from "../stackActions";
 import { redo, undo } from "../history";
-import { MapBoundary } from "./map/MapBoundary";
-import { MapView } from "./map/MapView";
+import { SpaceBoundary } from "./SpaceBoundary";
 import { MenuBar } from "./menu/MenuBar";
 import { ProjectPicker } from "./ProjectPicker";
+import { useDark } from "./useDark";
 import { useStore } from "./useStore";
+import { MissingFits } from "./MissingFits";
 import { useLoading } from "../io/loading";
+import { hooks, PLUGINS } from "../ext";
 
-const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
-
-// three.js is most of the bundle: the 3D view loads the first time it is opened
+// three.js is most of the bundle: the space loads after the menus
 const GalaxyView = lazy(() => import("./galaxy/GalaxyView").then((m) => ({ default: m.GalaxyView })));
 
 export function App() {
   const s = useStore();
-  const [dark, setDark] = useState(darkQuery.matches);
-  useEffect(() => {
-    boot();
-    const onChange = (e: MediaQueryListEvent) => setDark(e.matches);
-    darkQuery.addEventListener("change", onChange);
-    return () => darkQuery.removeEventListener("change", onChange);
-  }, []);
+  const dark = useDark();
+  const Tool = PLUGINS.find((p) => p.id === s.tool)?.launch?.Screen;
+  useEffect(() => void boot(), []);
   useEffect(() => {
     // edits live on the server until saved; leaving the page does not lose them, but the reminder is cheap
     const onLeave = (e: BeforeUnloadEvent) => store.get().unsaved && e.preventDefault();
@@ -58,6 +54,8 @@ export function App() {
       if (e.key === "ArrowUp" || e.key === "k") return e.preventDefault(), stepFocus(-1);
       // whatever is selected in 3D: Delete removes it
       if ((e.key === "Delete" || e.key === "Backspace") && st.picked3) return e.preventDefault(), deletePicked();
+      // a module's keys, over group hotkeys; Escape reaches them and still clears
+      if (hooks("key").some((f) => f(e, st))) return e.preventDefault();
       if (e.key === "Escape") return settleTies(), store.set({ picked3: null, more3: [], gizmo: false }), clearHighlight();
       // G: the selection's move and turn gizmo, on or off
       if (e.key === "g" && st.picked3) return store.set({ gizmo: !st.gizmo });
@@ -67,7 +65,7 @@ export function App() {
       const group = Object.entries(st.groupMeta).find(([, m]) => m.hotkey && m.hotkey === e.key)?.[0];
       if (group) {
         e.preventDefault();
-        toggleGroup(group);
+        tagTargets(group);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -81,27 +79,22 @@ export function App() {
 
   return (
     <div className="app">
-      <MenuBar />
-      <main>
+      {Tool ? <Tool /> : <MenuBar />}
+      <main hidden={!!Tool}>
         {s.picker || (!s.project && !s.busy) ? (
           <ProjectPicker />
         ) : s.project ? (
-          <MapBoundary session={`${s.session}:${s.view}`}>
-            {s.view === "3d" ? (
-              <Suspense fallback={<div className="splash">loading 3D…</div>}>
-                <GalaxyView dark={dark} />
-              </Suspense>
-            ) : (
-              <MapView dark={dark} />
-            )}
-          </MapBoundary>
+          <SpaceBoundary at={`${s.project}:${s.workspace}`}>
+            <Suspense fallback={<div className="splash">loading 3D…</div>}>
+              <GalaxyView dark={dark} />
+            </Suspense>
+          </SpaceBoundary>
         ) : (
           <div className="splash">{s.busy}</div>
         )}
       </main>
       {s.busy && s.project && <div className="busy">{s.busy}</div>}
       <div className="toasts">
-        <Loading />
         {s.error && (
           <div className="toast error" onClick={() => store.set({ error: null })}>
             {s.error}
@@ -113,6 +106,8 @@ export function App() {
             {s.toast.undo && <button onClick={s.toast.undo}>undo</button>}
           </div>
         )}
+        <MissingFits />
+        <Loading />
       </div>
     </div>
   );
@@ -121,5 +116,6 @@ export function App() {
 // its own component: a request opening or closing re-renders this line alone
 function Loading() {
   const open = useLoading();
-  return open.length > 0 ? <div className="toast loading">loading {[...new Set(open)].join(", ")}…</div> : null;
+  const names = [...new Set(open)];
+  return names.length > 0 ? <div className="toast loading">loading {names.slice(0, 3).join(", ")}{names.length > 3 ? ` and ${names.length - 3} more` : ""}…</div> : null;
 }

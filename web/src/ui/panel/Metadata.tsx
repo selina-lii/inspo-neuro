@@ -1,10 +1,10 @@
 // The open project, its unsaved edits, and every object the workspace holds.
-import { openPanel, patchPanel, setMainHidden } from "../../actions";
+import { netSessions, openPanel, patchPanel } from "../../actions";
 import { nodePairs } from "../../core/grid";
 import type { Picked3 } from "../../core/store";
-import { patchGrid, patchNode, patchStyle, removeNode, removeStyle } from "../../gridActions";
+import { patchGrid, patchNode, patchSort, patchStyle, patchThin, removeNode, removeSort, removeStyle, removeThin } from "../../gridActions";
 import { pick3, remove3 } from "../../stackActions";
-import { PANEL_TITLES } from "../map/SpacePanelNode";
+import { panelTitle } from "../galaxy/PanelHead";
 import { useStore } from "../useStore";
 import { gridSource } from "../../core/wires";
 
@@ -38,14 +38,19 @@ function Objects() {
     <table className="metadata">
       <thead><tr><th colSpan={3} className="muted">in this workspace</th></tr></thead>
       <tbody>
-        {row("net:main", `network · ${s.session ?? "–"}`, s.mainHidden ? "hidden" : "shown", s.mainHidden ? [["show", () => setMainHidden(false)]] : [["select", () => pick3("network", "main")], ["hide", () => setMainHidden(true)]])}
-        {s.networks.map((n) => row(`net:${n.id}`, `network · ${n.segment}`, "copy", objects({ kind: "network", id: n.id })))}
+        {s.networks.map((n) => row(`net:${n.id}`, n.label || `network · ${n.config.segment}`, netSessions(n.id).join(", ") || "no input", objects({ kind: "network", id: n.id })))}
         {s.stats.boards.map((b) => row(`board:${b.id}`, `stats · ${testName(b.id)}`, s.ties.some((t) => t.board === b.id) ? "tied" : "", objects({ kind: "board", id: b.id })))}
-        {s.grids.map((g) => row(`grid:${g.id}`, `${g.label || "CCG grid"} · ${gridSource(s, g.id) ?? "not cabled"}`, "", [here(() => patchGrid(g.id, { summon: true })), ...objects({ kind: "grid", id: g.id })]))}
+        {s.grids.map((g) => row(`grid:${g.id}`, `${g.label || "CCG grid"} · ${gridSource(s, g.id) ?? "not cabled"}`, g.collapsed ? "collapsed" : "open", [here(() => patchGrid(g.id, { summon: true })), [g.collapsed ? "expand" : "collapse", () => patchGrid(g.id, { collapsed: !g.collapsed })], ...objects({ kind: "grid", id: g.id })]))}
         {s.pairNodes.map((n) => row(`node:${n.id}`, "pair filter", `${nodePairs(s, n).length} pairs`, [here(() => patchNode(n.id, { summon: true })), ["remove", () => removeNode(n.id)]]))}
         {s.styleNodes.map((n) => row(`style:${n.id}`, "curve style", `${n.curves.length} styled`, [here(() => patchStyle(n.id, { summon: true })), ["remove", () => removeStyle(n.id)]]))}
-        {s.panels.map((p) => row(`panel:${p.id}`, PANEL_TITLES[p.kind], p.closed ? "closed" : p.collapsed ? "collapsed" : "open",
-          p.closed ? [["open", () => openPanel(p.id)]] : [here(() => patchPanel(p.id, { summon: true })), ...objects({ kind: "panel", id: p.id }).map(([n, f]): [string, () => void] => [n === "remove" ? "close" : n, f])]))}
+        {s.sortNodes.map((n) => row(`sort:${n.id}`, "sorter", `by ${n.by}`, [here(() => patchSort(n.id, { summon: true })), ["remove", () => removeSort(n.id)]]))}
+        {s.thinNodes.map((n) => row(`thin:${n.id}`, "thinning", `${n.mode} · seed ${n.seed}`, [here(() => patchThin(n.id, { summon: true })), ["remove", () => removeThin(n.id)]]))}
+        {s.panels.filter((p) => !p.closed).map((p) => row(`panel:${p.id}`, panelTitle(p.kind), p.collapsed ? "collapsed" : "open",
+          [here(() => patchPanel(p.id, { summon: true })), ...objects({ kind: "panel", id: p.id }).map(([n, f]): [string, () => void] => [n === "remove" ? "close" : n, f])]))}
+      </tbody>
+      <thead><tr><th colSpan={3} className="muted">closed panels</th></tr></thead>
+      <tbody>
+        {s.panels.filter((p) => p.closed).map((p) => row(`panel:${p.id}`, panelTitle(p.kind), "closed", [["open", () => openPanel(p.id)]]))}
       </tbody>
     </table>
   );
