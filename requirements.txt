@@ -1,7 +1,29 @@
-# the API server's own packages, into the env that has NeuroPy (pip install -r requirements.txt)
-fastapi>=0.150
-uvicorn>=0.54
-pydantic>=2.14
-scikit-learn>=1.7
+# everything the API server loads, at the versions that work on the Mac (Python 3.11): pip install -r requirements.txt
+# server
+fastapi==0.150.0
+uvicorn==0.54.0
+pydantic==2.14.1
+# NeuroPy, as the server imports it
+numpy==1.26.4
+scipy==1.16.2
+pandas==1.5.3
+xarray==0.16.2
+matplotlib==3.10.7
+scikit-learn==1.7.2
+statsmodels==0.14.5
+pingouin==0.5.5
+seaborn==0.13.2
+hmmlearn==0.3.3
+lmfit==1.3.4
+h5py==3.15.1
+hickle==5.0.3
+pynwb==3.1.3
+zarr==3.1.3
+joblib==1.5.2
+dill==0.4.1
+psutil==7.1.1
+tqdm==4.67.1
+pyqtgraph==0.14.0
+PySide6==6.7.3
 # the spike sorting helper's probe tools (NeuroPy/neuropy/spikesort_helper)
-probeinterface>=0.5
+probeinterface==0.5.0
