@@ -1,0 +1,36 @@
+# Turn on once: Settings → Pages → Source: GitHub Actions.
+name: Pages
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["circus/**", ".github/workflows/pages.yml"]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Put the site together
+        run: |
+          mkdir -p _site/circus
+          cp circus/index.html circus/circus.css circus/circus.js circus/prb.js circus/params.json circus/sort.py _site/circus/
+          echo '<!doctype html><html lang="en"><meta charset="utf-8"><title>inspo-neuro</title><h1>inspo-neuro</h1><ul><li><a href="circus/">SpyKING CIRCUS 2 window</a></li></ul></html>' > _site/index.html
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v5

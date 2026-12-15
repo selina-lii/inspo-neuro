@@ -1,0 +1,116 @@
+{
+ "version": "0.106.0",
+ "defaults": {
+  "general": {
+   "ms_before": 0.5,
+   "ms_after": 1.5,
+   "radius_um": 100.0
+  },
+  "filtering": {
+   "freq_min": 150,
+   "freq_max": 7000,
+   "ftype": "bessel",
+   "filter_order": 2
+  },
+  "whitening": {
+   "mode": "local",
+   "regularize": false
+  },
+  "detection": {
+   "method": "matched_filtering",
+   "method_kwargs": {
+    "peak_sign": "neg",
+    "detect_threshold": 5
+   },
+   "pipeline_kwargs": {}
+  },
+  "selection": {
+   "method": "uniform",
+   "method_kwargs": {
+    "n_peaks_per_channel": 5000,
+    "min_n_peaks": 100000,
+    "select_per_channel": false
+   }
+  },
+  "apply_motion_correction": true,
+  "motion_correction": {
+   "preset": "dredge_fast"
+  },
+  "merging": {
+   "max_distance_um": 50
+  },
+  "clustering": {
+   "method": "iterative-hdbscan",
+   "method_kwargs": {}
+  },
+  "cleaning": {
+   "min_snr": 5,
+   "max_jitter_ms": 0.2,
+   "sparsify_threshold": 1,
+   "mean_sd_ratio_threshold": 3
+  },
+  "min_firing_rate": 0.1,
+  "matching": {
+   "method": "circus-omp",
+   "method_kwargs": {},
+   "pipeline_kwargs": {}
+  },
+  "apply_preprocessing": true,
+  "apply_whitening": true,
+  "cache_preprocessing": {
+   "mode": "memory",
+   "memory_limit": 0.5
+  },
+  "chunk_preprocessing": {
+   "memory_limit": null
+  },
+  "multi_units_only": false,
+  "job_kwargs": {
+   "n_jobs": 1,
+   "chunk_duration": "1s",
+   "max_threads_per_worker": 1
+  },
+  "seed": 42,
+  "deterministic_peaks_detection": false,
+  "debug": false
+ },
+ "descriptions": {
+  "general": "A dictionary to describe how templates should be computed. User can define ms_before and ms_after (in ms) and also the radius_um used to be considered during clustering",
+  "filtering": "A dictionary for the high_pass filter used during preprocessing",
+  "whitening": "A dictionary for the whitening used during preprocessing",
+  "detection": "A dictionary for the peak detection component. Default is matched-filtering",
+  "selection": "A dictionary for the peak selection component. Default is to use uniform",
+  "clustering": "A dictionary for the clustering component. Default, iterative-hdbscan is used",
+  "matching": "A dictionary for the matching component. Default circus-omp. Use None to avoid matching",
+  "merging": "A dictionary to specify the final merging param to group cells after template matching (auto_merge_units)",
+  "motion_correction": "A dictionary to be provided if motion correction has to be performed (dense probe only)",
+  "apply_preprocessing": "Boolean to specify whether circus 2 should preprocess the recording or not. If yes, then high_pass filtering + common median reference + whitening",
+  "apply_whitening": "Boolean to specify whether circus 2 should whiten the recording or not",
+  "apply_motion_correction": "Boolean to specify whether circus 2 should apply motion correction to the recording or not",
+  "matched_filtering": "Boolean to specify whether circus 2 should detect peaks via matched filtering (slightly slower)",
+  "cache_preprocessing": "How to cache the preprocessed recording. Mode can be memory, file, zarr, with extra arguments. In case of memory (default), memory_limit will control how much RAM can be used.",
+  "chunk_preprocessing": "How much RAM (approximately) should be devoted to load all data chunks (given n_jobs). memory_limit will control how much RAM can be used as a fraction of available memory. Otherwise, use total_memory to fix a hard limit, with a string syntax (e.g. '1G', '500M')",
+  "multi_units_only": "Boolean to get only multi units activity (i.e. one template per electrode)",
+  "job_kwargs": "A dictionary to specify how many jobs and which parameters they should used",
+  "seed": "An int to control how chunks are shuffled while detecting peaks",
+  "deterministic_peaks_detection": "A boolean to specify if the peak detection should be deterministic or not. If True, then the seed will be used to shuffle the chunks",
+  "debug": "Boolean to specify if internal data structures made during the sorting should be kept for debugging"
+ },
+ "choices": {
+  "motion_correction.preset": [
+   "",
+   "dredge",
+   "dredge_fast",
+   "kilosort_like",
+   "medicine",
+   "nonrigid_accurate",
+   "nonrigid_fast_and_accurate",
+   "rigid_fast"
+  ],
+  "detection.method_kwargs.peak_sign": [
+   "neg",
+   "pos",
+   "both"
+  ]
+ }
+}

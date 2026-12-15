@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SpyKING CIRCUS 2</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="circus.css">
+</head>
+<body>
+<section id="settings">
+  <h1>Settings</h1>
+  <p id="public" hidden>This page can't run a sort. Fill in the settings, then download a script and run it on your machine, or run
+    <a href="https://github.com/selina-lii/inspo-neuro/tree/main/circus">this window locally</a>. Files you open stay on your machine.</p>
+  <div class="row"><label for="data">data file</label><input id="data" spellcheck="false"><button id="data_btn" title="choose a file">…</button></div>
+  <div class="row"><label for="results">results folder</label><input id="results" spellcheck="false"><button id="results_btn" title="choose where to put it">…</button></div>
+  <div class="row"><label for="probe">probe (.prb)</label><input id="probe" spellcheck="false"><button id="probe_btn" title="choose a file">…</button></div>
+  <div class="row"><label for="channels">channels in file</label><input id="channels" class="num"></div>
+  <div class="row"><label for="rate">sampling rate (Hz)</label><input id="rate" class="num"></div>
+  <div class="row"><label for="dtype">data type</label><select id="dtype"><option>int16</option><option>uint16</option><option>int32</option><option>float32</option></select></div>
+  <div class="buttons"><button id="load_btn">Load</button> <span id="loaded"></span></div>
+  <div id="main_params"></div>
+  <details><summary>all settings</summary><div id="all_params"></div></details>
+  <div class="buttons"><button id="defaults_btn">Reset to defaults</button></div>
+  <div class="buttons"><button id="run_btn">Run</button> <button id="stop_btn" disabled>Stop</button> <button id="script_btn">Download script</button></div>
+  <p id="error" role="alert"></p>
+</section>
+<section id="probe_panel">
+  <h1>Probe</h1>
+  <div class="buttons"><button id="all_on_btn">all on</button> <button id="all_off_btn">all off</button> <button id="clear_invalid_btn">clear invalid</button></div>
+  <p id="counts"></p>
+  <div id="probe_scroll"><svg id="probe_svg"></svg></div>
+  <p class="hint">click: show or hide in the data view<br>right-click or shift-click: invalid, left out of the sort</p>
+</section>
+<section id="data_panel">
+  <h1>Data</h1>
+  <div class="bar">
+    <label>view <select id="view"></select></label>
+    <label>colour <select id="colour"><option value="shank">by shank</option><option value="channel">by channel</option><option value="single">single</option></select></label>
+    <label>spacing <input id="spacing" type="range" min="4" max="150"></label><button id="fit_btn">fit</button>
+    <label>amplitude <input id="amplitude" type="range" min="-3" max="4" step="0.1" value="0"></label>
+    <span id="scale"></span>
+    <span id="skipped" class="hint"></span>
+  </div>
+  <div id="trace_scroll"><canvas id="traces"></canvas></div>
+  <canvas id="axis"></canvas>
+  <input id="position" type="range" min="0" max="0" step="any" value="0" aria-label="position in the recording">
+  <div class="bar">
+    <label>time (s) <input id="time" class="num"></label>
+    <label>window (ms) <input id="window" class="num"></label>
+    <span id="span"></span>
+    <span class="hint">wheel: zoom time · drag: move · ← →: one window · click a label: its colour</span>
+  </div>
+</section>
+<section id="log_panel"><h1>Log <span id="state"></span></h1><pre id="log"></pre></section>
+<dialog id="chooser">
+  <p id="chooser_path"></p>
+  <div id="chooser_list"></div>
+  <div class="buttons"><button id="chooser_here_btn">Use this folder</button> <button id="chooser_cancel_btn">Cancel</button></div>
+</dialog>
+<input id="file" type="file" hidden>
+<input id="pick_colour" type="color">
+<script type="module" src="circus.js"></script>
+</body>
+</html>
