@@ -1,0 +1,7 @@
+# the API server's own packages, into the env that has NeuroPy (pip install -r requirements.txt)
+fastapi>=0.150
+uvicorn>=0.54
+pydantic>=2.14
+scikit-learn>=1.7
+# the spike sorting helper's probe tools (NeuroPy/neuropy/spikesort_helper)
+probeinterface>=0.5
