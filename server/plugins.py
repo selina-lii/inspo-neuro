@@ -1,6 +1,9 @@
-"""Modules installed beside neuromap, found through the 'neuromap.plugins' entry point; core reads their hooks, never their names."""
+"""Modules beside neuromap: those plugins.json lists from their repos, and any installed with a 'neuromap.plugins' entry point; core reads their hooks, never their names."""
+import json
 from functools import cache
+from importlib import import_module
 from importlib.metadata import entry_points
+from pathlib import Path
 
 from fastapi import APIRouter
 
@@ -39,9 +42,20 @@ class ServerPlugin:
         return {}
 
 
+LISTED = Path(__file__).resolve().parent.parent / 'plugins.json'
+
+
+def load(target: str):
+    module, attr = target.split(':')
+    return getattr(import_module(module), attr)
+
+
 @cache
 def plugins() -> tuple:
-    return tuple(ep.load() for ep in sorted(entry_points(group='neuromap.plugins'), key=lambda ep: ep.name))
+    # keyed by target: a module both listed and installed registers once
+    found = {ep.value: ep for ep in sorted(entry_points(group='neuromap.plugins'), key=lambda ep: ep.name)}
+    found |= {m['server']: m['server'] for m in json.loads(LISTED.read_text()).values() if 'server' in m}
+    return tuple(load(t) for t in found)
 
 
 def fit_owner(cd, method: str) -> FitMethods | None:

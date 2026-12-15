@@ -11,6 +11,7 @@ Part of a series with inspoboard.
 
 ## Suite
 1. **spikesort_helper** (`../NeuroPy/neuropy/spikesort_helper`): before sorting, recordings as Inspoboard boards, fragments joined, bad windows marked.
+   Its probe geometry branch is **probemaker** (`../probemaker`, its own repo), also a web page on its own.
 2. **ccg_gui** (NeuroPy, `neuropy/ui`): the Qt CCG viewer.
 3. **insponeuro** (this repo): the 3D workspace for pairs and CCGs.
 
@@ -24,7 +25,8 @@ cd web && npm install && npm run dev   # http://localhost:5174
 
 `run_server.sh [--neuropy DIR] [--python EXE]` (or `NEUROPY_ROOT` / `NEUROMAP_PYTHON`) defaults to NeuroPy beside this
 folder and `~/miniforge3/envs/NeuroPy2/bin/python`, else `python3`. `NeuroPy/scripts/run_inspo_gui.py` starts both
-servers and takes the same arguments plus `--neuromap DIR`. Works on macOS and Linux (RHEL 8 included): the web side needs
+servers and takes the same arguments plus `--neuromap DIR` and `--probemaker DIR`. `plugins.json` lists the modules
+linked in from other repos, each beside this folder unless `<REPO>_ROOT` (e.g. `PROBEMAKER_ROOT`) says otherwise. Works on macOS and Linux (RHEL 8 included): the web side needs
 Node ≥ 20.19 (Vite 8; e.g. `dnf module install nodejs:22` or nvm). On a server without a screen, run both there and
 browse from your own machine through `ssh -L 5174:localhost:5174 host`; "choose…" file dialogs then say to type the
 path (they use Finder on macOS, zenity on a Linux desktop).
