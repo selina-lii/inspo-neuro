@@ -1,5 +1,6 @@
 {
   "spikesort": { "repo": "NeuroPy", "server": "neuropy.spikesort_helper.server:plugin", "web": "neuropy/spikesort_helper/web" },
   "inference": { "repo": "NeuroPy", "server": "neuropy.analyses.inference.server:plugin", "web": "neuropy/analyses/inference/web" },
-  "probemaker": { "repo": "probemaker", "web": "." }
+  "probemaker": { "repo": "probemaker", "web": "." },
+  "replay": { "repo": "NeuroPy", "server": "neuropy.replay_view.server:plugin", "web": "neuropy/replay_view/web" }
 }
