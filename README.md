@@ -18,7 +18,7 @@ Part of a series with inspoboard.
 ## Run
 
 ```sh
-pip install -r requirements.txt        # into a Python 3.11 env; then pip install -e ../NeuroPy (and, optional, -e ../neuropy-inference)
+pip install -r requirements.txt        # into a Python 3.11 env; then pip install -e ../NeuroPy
 ./run_server.sh                        # backend on :8765
 cd web && npm install && npm run dev   # http://localhost:5174
 ```

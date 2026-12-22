@@ -45,7 +45,7 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement;
       if ((e.metaKey || e.ctrlKey) && e.key === "s") return e.preventDefault(), saveEdits();
-      if (target.closest("input, select, textarea")) return;
+      if (target.closest("input, select, textarea") || store.get().tool) return;
       // the space's arrangement; text fields keep their own undo
       if ((e.metaKey || e.ctrlKey) && (e.key.toLowerCase() === "z" || e.key === "y")) return e.preventDefault(), e.shiftKey || e.key === "y" ? redo() : undo();
       if (e.metaKey || e.ctrlKey || e.altKey) return;
