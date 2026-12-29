@@ -152,7 +152,7 @@ function PairCcg({ session, ref_, tgt }: { session: string; ref_: number; tgt: n
       {ccg.jitter && (
         <div className="fit">
           {!jit || jit.status === "running" ? `jitter running on the whole session (${ccg.res === "lowres" ? "lo" : "hi"}-res, about a minute)…`
-            : jit.status === "error" ? `jitter failed: ${jit.error}` : `jitter p = ${jit.result?.j_pval ?? "–"} (whole session)`}
+            : jit.status === "error" ? `jitter failed: ${jit.error}` : `jitter p = ${jit.result?.p ?? "–"} (whole session)`}
         </div>
       )}
     </section>

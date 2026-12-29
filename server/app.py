@@ -21,6 +21,7 @@ from neuropy.analyses.ccg_transforms import NormalizeBy
 from neuropy.analyses.neurons_dataset import Key
 from neuropy.analyses.rate_match import ThinConfig
 from neuropy.analyses.utils import is_special_group
+from neuropy.utils.data_storage_util import atomic_path
 
 from server import views
 from server import fits, strength
@@ -122,9 +123,8 @@ def _disk_traces(p: Project, session: str, segment: str, unscreened: bool) -> tu
     p.session = session
     out = views.session_traces(p.cd, session, segment, unscreened)
     p.release_others()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.with_suffix('.tmp').write_bytes(pickle.dumps((stamp, out)))
-    path.with_suffix('.tmp').replace(path)
+    with atomic_path(path) as tmp:
+        Path(tmp).write_bytes(pickle.dumps((stamp, out)))
     return out
 
 

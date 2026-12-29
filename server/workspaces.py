@@ -22,7 +22,7 @@ def names():
     folder = STATE_DIR / p.name / 'workspaces'
     legacy = state_json(p, 'stats_workspace')
     if not folder.exists() and legacy.exists():   # the stats workspace this replaced opens as the first one
-        update_state_json(p, 'workspaces/untitled 1', lambda _: json.loads(legacy.read_text()))
+        update_state_json(p, 'workspaces/untitled 1', lambda _: json.loads(legacy.read_text(encoding='utf-8')))
     files = sorted(folder.glob('*.json'), key=lambda f: f.stat().st_mtime, reverse=True) if folder.exists() else []
     return dict(names=[f.stem for f in files])
 
@@ -32,7 +32,7 @@ def read(name: str):
     path = _path(name)
     if not path.exists():
         raise HTTPException(404, f'no workspace {name!r}')
-    return json.loads(path.read_text())
+    return json.loads(path.read_text(encoding='utf-8'))
 
 
 KEEP_DAYS = 3

@@ -12,7 +12,7 @@ export async function call<T>(path: string, init?: RequestInit, keep = false): P
   return response.json() as Promise<T>;
 }
 
-export type JitterResult = { j_avg: number[]; j_lo: number[]; j_hi: number[]; bands: Record<string, number[]> | null; j_pval: number | null };
+export type JitterResult = { j_avg: number[]; lo: number[]; hi: number[]; bands: Record<string, number[]> | null; p: number };
 export type JitterStatus = { status: "none" | "running" | "done" | "error"; result?: JitterResult; error?: string };
 
 export type FitRow = { ref: number; tgt: number } & NonNullable<Link["fit"]>;

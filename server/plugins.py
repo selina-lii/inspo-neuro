@@ -54,7 +54,7 @@ def load(target: str):
 def plugins() -> tuple:
     # keyed by target: a module both listed and installed registers once
     found = {ep.value: ep for ep in sorted(entry_points(group='neuromap.plugins'), key=lambda ep: ep.name)}
-    found |= {m['server']: m['server'] for m in json.loads(LISTED.read_text()).values() if 'server' in m}
+    found |= {m['server']: m['server'] for m in json.loads(LISTED.read_text(encoding='utf-8')).values() if 'server' in m}
     return tuple(load(t) for t in found)
 
 

@@ -13,7 +13,6 @@ from neuropy.ui.neuron_tag_install import load_tags
 from server.plugins import fit_owner
 
 EXCESS_WINDOW_MS = (1.0, 6.0)
-CH_PER_SHANK = 16   # neuropy.ui.ccg_panel.CH_PER_SHANK; that module imports Qt
 ACG_HALF_MS = 30.0
 
 
@@ -21,45 +20,15 @@ def session_keys(cd, session: str) -> list:
     return [k for k in cd.ptr if str(k.session) == session]
 
 
-def neuron_positions(nd, nd_key, neurons) -> np.ndarray:
-    """Per-unit coordinates when the dataset ships them, else the probe channel's x/y."""
-    xy = (neurons.metadata or {}).get('positions')
-    if xy is not None:
-        return np.asarray(xy, dtype=float)
-    df = nd.probe_info[nd_key].to_dataframe().set_index('channel_id')
-    ch = np.asarray(neurons.peak_channels, dtype=int)
-    return np.stack([df['x'].reindex(ch).fillna(0.0).to_numpy(float),
-                     df['y'].reindex(ch).fillna(0.0).to_numpy(float)], axis=1)
-
-
-def shank_geometry(nd, nd_key, neurons, xy: np.ndarray) -> tuple:
-    """``(shank per neuron, [{id, x0, x1, y0, y1, inferred}])``: from the probe's contacts when it has them, else from the neurons."""
-    probe = nd.probe_info.get(nd_key)
-    if probe is not None and neurons.peak_channels is not None:
-        df = probe.to_dataframe()
-        by_channel = df.set_index('channel_id')['shank_id']
-        of = [None if ch not in by_channel.index else int(by_channel[ch]) for ch in np.asarray(neurons.peak_channels, dtype=int)]
-        shanks = [dict(id=int(s), x0=float(g.x.min()), x1=float(g.x.max()), y0=float(g.y.min()), y1=float(g.y.max()), inferred=False)
-                  for s, g in df.groupby('shank_id')]
-        return of, shanks
-    ids = getattr(neurons, 'shank_ids', None)
-    of = [int(s) for s in ids] if ids is not None else [int(round(x)) for x in xy[:, 0]]   # no shank: one per x position
-    shanks = []
-    for s in sorted(set(of)):
-        pts = xy[[i for i, v in enumerate(of) if v == s]]
-        shanks.append(dict(id=s, x0=float(pts[:, 0].min()), x1=float(pts[:, 0].max()), y0=float(pts[:, 1].min()), y1=float(pts[:, 1].max()), inferred=True))
-    return of, shanks
-
-
 def neuron_table(nd, cd, sd, session: str) -> list:
     nd_key = session_keys(cd, session)[0].nd()
     n = nd.neurons_for(nd_key)
-    xy = neuron_positions(nd, nd_key, n)
+    xy = nd.positions(nd_key)
     meta = n.metadata or {}
     area = meta.get('cell_area', ['?'] * n.n_neurons)
     shank = getattr(n, 'shank_ids', None)
     ch = n.peak_channels
-    probe_shank, _ = shank_geometry(nd, nd_key, n, xy)
+    probe_shank, _ = nd.shank_geometry(nd_key)
     return [dict(idx=i, id=int(n.neuron_ids[i]), x=float(xy[i, 0]), y=float(xy[i, 1]), probe_shank=probe_shank[i],
                  shank=None if shank is None else int(shank[i]), channel=None if ch is None else int(ch[i]),
                  type=str(n.neuron_type[i]), area=str(area[i]), rate=float(n.firing_rate[i]),
@@ -68,9 +37,7 @@ def neuron_table(nd, cd, sd, session: str) -> list:
 
 
 def shanks(nd, cd, session: str) -> list:
-    nd_key = session_keys(cd, session)[0].nd()
-    n = nd.neurons_for(nd_key)
-    return shank_geometry(nd, nd_key, n, neuron_positions(nd, nd_key, n))[1]
+    return nd.shank_geometry(session_keys(cd, session)[0].nd())[1]
 
 
 def _lag_bins(n_bins: int, duration: float, lo_ms: float, hi_ms: float) -> slice:
@@ -340,7 +307,7 @@ def placefield(curves, session: str, nid: int) -> dict:
 def waveform(nd, cd, session: str, idx: int) -> dict:
     """The neuron's peak-channel waveform on a ms axis, as the Qt panel overlays it."""
     n = nd.neurons_for(session_keys(cd, session)[0].nd())
-    t, amp = peak_waveform_on_lag_axis(n, idx, CH_PER_SHANK)
+    t, amp = peak_waveform_on_lag_axis(n, idx)
     return dict(t_ms=None if t is None else np.asarray(t, dtype=float).round(4).tolist(),
                 amp=None if amp is None else np.asarray(amp, dtype=float).round(4).tolist())
 

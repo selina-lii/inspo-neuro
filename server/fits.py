@@ -3,9 +3,12 @@ import json
 import pickle
 import threading
 import time
+from pathlib import Path
 
 from fastapi import APIRouter, Response
 from pydantic import BaseModel
+
+from neuropy.utils.data_storage_util import atomic_path
 
 from server import views
 from server.plugins import plugins
@@ -36,9 +39,8 @@ def read(p: Project, session: str, segment: str) -> dict | None:
 
 def _write(p: Project, session: str, segment: str, block: dict):
     path = _path(p, session, segment)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.with_suffix('.tmp').write_bytes(pickle.dumps((ccg_stamp(p, session), block)))
-    path.with_suffix('.tmp').replace(path)
+    with atomic_path(path) as tmp:
+        Path(tmp).write_bytes(pickle.dumps((ccg_stamp(p, session), block)))
 
 
 def _pairs(p: Project, session: str) -> list:

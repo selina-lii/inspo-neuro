@@ -19,17 +19,17 @@ Part of a series with inspoboard.
 
 ```sh
 pip install -r requirements.txt        # into a Python 3.11 env; then pip install -e ../NeuroPy
-./run_server.sh                        # backend on :8765
+python run_server.py                   # backend on :8765
 cd web && npm install && npm run dev   # http://localhost:5174
 ```
 
-`run_server.sh [--neuropy DIR] [--python EXE]` (or `NEUROPY_ROOT` / `NEUROMAP_PYTHON`) defaults to NeuroPy beside this
-folder and `~/miniforge3/envs/NeuroPy2/bin/python`, else `python3`. `NeuroPy/scripts/run_inspo_gui.py` starts both
+`run_server.py [--neuropy DIR] [--python EXE]` (or `NEUROPY_ROOT` / `NEUROMAP_PYTHON`) defaults to NeuroPy beside this
+folder and the `NeuroPy2` environment in `~/miniforge3`, else the Python running it. `NeuroPy/scripts/run_inspo_gui.py` starts both
 servers and takes the same arguments plus `--neuromap DIR` and `--probemaker DIR`. `plugins.json` lists the modules
-linked in from other repos, each beside this folder unless `<REPO>_ROOT` (e.g. `PROBEMAKER_ROOT`) says otherwise. Works on macOS and Linux (RHEL 8 included): the web side needs
+linked in from other repos, each beside this folder unless `<REPO>_ROOT` (e.g. `PROBEMAKER_ROOT`) says otherwise. Works on macOS and Linux (RHEL 8 included); written for Windows too, not yet tried there. The web side needs
 Node ≥ 20.19 (Vite 8; e.g. `dnf module install nodejs:22` or nvm). On a server without a screen, run both there and
 browse from your own machine through `ssh -L 5174:localhost:5174 host`; "choose…" file dialogs then say to type the
-path (they use Finder on macOS, zenity on a Linux desktop).
+path (they use Finder on macOS, the Windows folder dialog, zenity on a Linux desktop).
 
 ## What it shows
 

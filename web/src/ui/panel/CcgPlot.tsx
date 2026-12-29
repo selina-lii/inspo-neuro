@@ -74,7 +74,7 @@ export function CcgPlot({ curves: given, fitScale, rawFit, options, acgs = given
   const [ymin, ymax] = ylim ?? [Math.min(0, ...ys) * 1.08, Math.max(...ys, ...(fit?.curve ?? []), ...fits.flatMap((f) => f.curve)) * 1.08 || 1];
   // jitter traces are raw counts on this resolution's bins: they follow scalar normalizations like the fit
   const jit = !alone && options.jitter && jitter && fitScale !== null && jitter.j_avg.length === lags.length
-    ? { avg: jitter.j_avg.map((v) => v / fitScale), lo: (jitter.bands?.["2.5"] ?? jitter.j_lo).map((v) => v / fitScale), hi: (jitter.bands?.["97.5"] ?? jitter.j_hi).map((v) => v / fitScale) }
+    ? { avg: jitter.j_avg.map((v) => v / fitScale), lo: (jitter.bands?.["2.5"] ?? jitter.lo).map((v) => v / fitScale), hi: (jitter.bands?.["97.5"] ?? jitter.hi).map((v) => v / fitScale) }
     : null;
   const sx = (v: number) => PAD.l + ((v - x0) / (x1 - x0)) * (W - PAD.l - PAD.r);
   const sy = (v: number) => H - PAD.b - ((v - ymin) / (ymax - ymin)) * (H - PAD.t - PAD.b);

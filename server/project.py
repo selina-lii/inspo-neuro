@@ -10,6 +10,7 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from neuropy.analyses.ms_connectivity import open_project
+from neuropy.utils.data_storage_util import atomic_write_json
 from server import views
 
 NEUROPY_ROOT = Path(os.environ.get('NEUROPY_ROOT', Path(__file__).resolve().parents[2] / 'NeuroPy'))
@@ -121,10 +122,7 @@ def update_state_json(p: Project, name: str, change) -> None:
     """Rewrite one state JSON as ``change(old or None)``, atomically and one writer at a time."""
     path = state_json(p, name)
     with STATE_LOCK:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix('.tmp')
-        tmp.write_text(json.dumps(change(json.loads(path.read_text()) if path.exists() else None)))
-        tmp.replace(path)
+        atomic_write_json(path, change(json.loads(path.read_text(encoding='utf-8')) if path.exists() else None))
 
 
 def _qt_gui_running() -> bool:
